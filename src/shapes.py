@@ -1,0 +1,71 @@
+"""Tiny procedural 3D shape builders (so the game needs no external model files)."""
+import math
+from panda3d.core import (Geom, GeomNode, GeomTriangles, GeomVertexData,
+                          GeomVertexFormat, GeomVertexWriter, NodePath)
+
+
+def _build(name, verts, tris):
+    """verts: list of (pos, normal, color). tris: list of index triples."""
+    vdata = GeomVertexData(name, GeomVertexFormat.getV3n3c4(), Geom.UHStatic)
+    vdata.setNumRows(len(verts))
+    vw = GeomVertexWriter(vdata, "vertex")
+    nw = GeomVertexWriter(vdata, "normal")
+    cw = GeomVertexWriter(vdata, "color")
+    for p, n, c in verts:
+        vw.addData3(*p)
+        nw.addData3(*n)
+        cw.addData4(*c)
+    prim = GeomTriangles(Geom.UHStatic)
+    for a, b, c in tris:
+        prim.addVertices(a, b, c)
+    geom = Geom(vdata)
+    geom.addPrimitive(prim)
+    node = GeomNode(name)
+    node.addGeom(geom)
+    np = NodePath(node)
+    np.setTwoSided(True)
+    return np
+
+
+def make_box(sx, sy, sz, color=(1, 1, 1, 1), name="box"):
+    """Box centred on its origin. sx/sy/sz are the full width/length/height."""
+    hx, hy, hz = sx / 2, sy / 2, sz / 2
+    faces = [
+        ((1, 0, 0), [(hx, -hy, -hz), (hx, hy, -hz), (hx, hy, hz), (hx, -hy, hz)]),
+        ((-1, 0, 0), [(-hx, hy, -hz), (-hx, -hy, -hz), (-hx, -hy, hz), (-hx, hy, hz)]),
+        ((0, 1, 0), [(hx, hy, -hz), (-hx, hy, -hz), (-hx, hy, hz), (hx, hy, hz)]),
+        ((0, -1, 0), [(-hx, -hy, -hz), (hx, -hy, -hz), (hx, -hy, hz), (-hx, -hy, hz)]),
+        ((0, 0, 1), [(-hx, -hy, hz), (hx, -hy, hz), (hx, hy, hz), (-hx, hy, hz)]),
+        ((0, 0, -1), [(-hx, hy, -hz), (hx, hy, -hz), (hx, -hy, -hz), (-hx, -hy, -hz)]),
+    ]
+    verts, tris = [], []
+    for normal, corners in faces:
+        base = len(verts)
+        for p in corners:
+            verts.append((p, normal, color))
+        tris += [(base, base + 1, base + 2), (base, base + 2, base + 3)]
+    return _build(name, verts, tris)
+
+
+def make_cylinder(radius, length, segments=20, color=(1, 1, 1, 1), name="cylinder"):
+    """Cylinder whose axis is Z, centred on the origin."""
+    h = length / 2
+    verts, tris = [], []
+    for i in range(segments):
+        a = 2 * math.pi * i / segments
+        cx, cy = math.cos(a), math.sin(a)
+        verts.append(((cx * radius, cy * radius, -h), (cx, cy, 0), color))
+        verts.append(((cx * radius, cy * radius, h), (cx, cy, 0), color))
+    for i in range(segments):
+        j = (i + 1) % segments
+        a0, a1, b0, b1 = 2 * i, 2 * i + 1, 2 * j, 2 * j + 1
+        tris += [(a0, b0, b1), (a0, b1, a1)]
+    for z, nz in ((h, 1), (-h, -1)):
+        centre = len(verts)
+        verts.append(((0, 0, z), (0, 0, nz), color))
+        for i in range(segments):
+            a = 2 * math.pi * i / segments
+            verts.append(((math.cos(a) * radius, math.sin(a) * radius, z), (0, 0, nz), color))
+        for i in range(segments):
+            tris.append((centre, centre + 1 + i, centre + 1 + (i + 1) % segments))
+    return _build(name, verts, tris)
