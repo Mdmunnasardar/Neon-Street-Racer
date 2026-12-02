@@ -1,30 +1,70 @@
-"""All tunable constants live here."""
+"""All tunable constants live here. Change numbers here to change the game feel."""
+
+# ---------------- Window ----------------
 WINDOW_SIZE = (1280, 720)
 TITLE = "Neon Street Racer"
 
+# ---------------- Race ----------------
 TOTAL_LAPS = 3
 AI_CAR_COUNT = 3
-AI_DIFFICULTY = 1.0          # Easy 0.85, Normal 1.0, Hard 1.15
+AI_DIFFICULTY = 1.0           # Easy 0.85, Normal 1.0, Hard 1.15
+COUNTDOWN_SECONDS = 3
 
-MAX_SPEED = 60.0
-ACCELERATION = 25.0
-BRAKE_FORCE = 40.0
-FRICTION = 8.0
-STEER_RATE = 90.0            # degrees per second at full speed factor
+# ---------------- Car handling (units: world units / second) ----------------
+MAX_SPEED = 60.0              # top forward speed  (60 units/s = 216 km/h on the HUD)
+REVERSE_MAX_SPEED = 15.0
+ACCELERATION = 25.0           # higher = quicker pick-up
+BRAKE_FORCE = 45.0            # higher = stronger brakes
+FRICTION = 8.0                # slows the car when no key is pressed
+STEER_RATE = 95.0             # degrees/second of turning at full steering authority
+STEER_FULL_SPEED = 0.25       # fraction of MAX_SPEED at which steering reaches 100%
+HIGH_SPEED_STEER_DAMP = 0.40  # reduces steering at top speed (0 = none, 0.5 = half)
+KMH_FACTOR = 3.6              # units/s -> km/h shown on the HUD
 
+# ---------------- Car visuals ----------------
+WHEEL_RADIUS = 0.45
+BODY_ROLL_MAX = 5.0           # degrees of lean while cornering
+BODY_PITCH_MAX = 3.0          # degrees of nose-up/down while accelerating/braking
+BODY_TILT_SMOOTH = 8.0
+
+# ---------------- Nitro (used from Task 8) ----------------
 NITRO_MULT_SPEED = 1.5
 NITRO_MULT_ACCEL = 2.0
 NITRO_DRAIN = 25.0
 NITRO_RECHARGE = 10.0
 NITRO_MIN_RESTART = 15.0
 
-COLLISION_SPEED_LOSS = 0.30
-COUNTDOWN_SECONDS = 3
+# ---------------- Track (Task 4) ----------------
+TRACK_WIDTH = 26.0            # road width
+TRACK_SCALE = 1.3             # makes the whole circuit bigger/smaller
+TRACK_STEP = 6.0              # distance between centreline points (smaller = smoother, heavier)
+WALL_HEIGHT = 3.0
+WALL_THICKNESS = 1.2
 
+# ---------------- Collisions (Task 4) ----------------
+CAR_COLLIDER_SIZE = (1.9, 4.0, 1.0)   # width, length, height of the car's collision box
+COLLISION_SPEED_LOSS = 0.30   # speed lost on a hard hit (0.30 = 30%)
+HIT_MIN_IMPACT = 4.0          # impact speed needed to count as a hard hit
+HIT_COOLDOWN = 0.25           # seconds between hard-hit penalties
+WALL_SCRAPE_DRAG = 0.6        # speed lost per second while scraping a wall
+WALL_SLIDE_TURN = 4.0         # how strongly the car turns to slide along a wall
+
+# ---------------- Camera ----------------
+CAM_DISTANCE = 9.0
+CAM_HEIGHT = 3.6
+CAM_LOOK_HEIGHT = 1.2
+CAM_SMOOTH = 6.0              # higher = camera sticks tighter to the car
+CAM_BASE_FOV = 70.0
+CAM_SPEED_FOV = 14.0          # extra FOV at top speed
+CAM_NITRO_FOV = 12.0          # extra FOV while nitro is on
+
+# ---------------- Look ----------------
 COLORS = {
     "bg": (0.02, 0.0, 0.08, 1),
     "cyan": (0.0, 1.0, 1.0, 1),
-    "magenta": (1.0, 0.0, 0.8, 1),
+    "magenta": (1.0, 0.1, 0.8, 1),
     "yellow": (1.0, 0.9, 0.1, 1),
+    "white": (1.0, 1.0, 1.0, 1),
 }
-QUALITY_HIGH = True          # set False on low-end PCs
+FOG_DENSITY = 0.004
+QUALITY_HIGH = True           # set False on a low-end PC (disables heavy effects later)
