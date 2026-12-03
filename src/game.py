@@ -16,6 +16,7 @@ if os.environ.get("NSR_OFFSCREEN"):            # used by tests/smoke_test.py
 from environment import build_environment      # noqa: E402  (after prc settings)
 from player_car import PlayerCar               # noqa: E402
 from ai_car import AICar                       # noqa: E402
+from effects import NitroFlame                 # noqa: E402
 from camera_controller import ChaseCamera      # noqa: E402
 from track import Track                        # noqa: E402
 from race_manager import RaceManager, format_time  # noqa: E402
@@ -43,14 +44,15 @@ class Game(ShowBase):
         self.player = PlayerCar(self, self.render, body_color=config.COLORS["magenta"],
                                 glow_color=config.COLORS["cyan"], name="player")
         self.player.attach_collision(self.world)
+        self.nitro_fx = NitroFlame(self, self.player)
         self.start_pos, self.start_heading = self.track.grid_slot(0)
         self.player.reset(self.start_pos, self.start_heading)
         self.hit_flash = 0.0
         self.msg_timer = 0.0
         self.race = RaceManager(self, self.track)
         self.race.add_racer(self.player, "You", is_player=True)
-        self._build_ai_cars()
         self.cam_ctrl = ChaseCamera(self, self.player.root)
+        self._build_ai_cars()
 
         self._build_ui()
         self.accept("enter", self.on_enter)
@@ -85,6 +87,8 @@ class Game(ShowBase):
 
     def _place_cars_on_grid(self):
         self.player.reset(self.start_pos, self.start_heading)
+        self.nitro_fx.clear()
+        self.cam_ctrl.set_boost(0.0)
         for i, car in enumerate(self.ai_cars):
             pos, heading = self.track.grid_slot(i + 1)
             car.reset(pos, heading)
@@ -128,8 +132,10 @@ class Game(ShowBase):
         self.state_text = OnscreenText(text="", parent=self.a2dTopLeft, pos=(0.05, -0.09),
                                        scale=0.05, fg=mag, align=TextNode.ALeft,
                                        shadow=(0, 0, 0, 1), mayChange=True)
+        self.nitro_text = OnscreenText(text="", parent=self.a2dBottomCenter, pos=(0, 0.13), scale=0.06,
+                                       fg=cyan, shadow=(0, 0, 0, 1), mayChange=True)
         self.help_text = OnscreenText(
-            text="W/S accelerate/brake   A/D steer   P pause   R restart   ESC menu",
+            text="W/S accelerate/brake   A/D steer   SPACE nitro   P pause   R restart   ESC menu",
             parent=self.a2dBottomLeft, pos=(0.05, 0.05), scale=0.045, fg=(0.8, 0.8, 0.9, 1),
             align=TextNode.ALeft, shadow=(0, 0, 0, 1))
 
@@ -235,6 +241,8 @@ class Game(ShowBase):
                 self.change_state("RACING")
         elif self.state == "RACING":
             self.player.update(dt)
+            self.nitro_fx.update(dt, self.player.nitro_active)
+            self.cam_ctrl.set_boost(config.CAM_NITRO_FOV if self.player.nitro_active else 0.0)
             self._update_ai(dt)
             hit = self.player.handle_collisions(dt)
             if hit and hit["hard"]:
@@ -257,6 +265,8 @@ class Game(ShowBase):
                     self.msg_text.setText("")
         elif self.state == "FINISHED":
             self.player.update(dt, locked=True)          # the car coasts to a stop
+            self.nitro_fx.update(dt, False)              # leftover flames fade out
+            self.cam_ctrl.set_boost(0.0)
             self._update_ai(dt, stopping=True)
             self.player.handle_collisions(dt)
             self.cam_ctrl.update(dt, ratio)
@@ -266,6 +276,7 @@ class Game(ShowBase):
             self.speed_text.setText(f"{self.player.get_speed_kmh():.0f} km/h")
         else:
             self.speed_text.setText("")
+        self._update_nitro_text()
         self._update_race_text()
         return task.cont
 
@@ -275,6 +286,21 @@ class Game(ShowBase):
             ai.update(dt, [c for c in self._all_cars() if c is not ai],
                       stopping=stopping or ai.racer.finished)
             ai.handle_collisions(dt)
+
+    def _update_nitro_text(self):
+        """Temporary nitro read-out (the proper bar comes in Task 9)."""
+        if self.state not in ("COUNTDOWN", "RACING", "PAUSED"):
+            self.nitro_text.setText("")
+            return
+        p = self.player
+        filled = int(round(p.nitro_level * 20))
+        self.nitro_text.setText("NITRO [" + "#" * filled + "-" * (20 - filled) + "]")
+        if p.nitro_active:
+            self.nitro_text.setFg(config.COLORS["yellow"])
+        elif p.nitro_locked:
+            self.nitro_text.setFg((1.0, 0.3, 0.2, 1))        # recharging, not ready yet
+        else:
+            self.nitro_text.setFg(config.COLORS["cyan"])
 
     def _handle_race_events(self, events):
         for ev in events:
