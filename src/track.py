@@ -109,6 +109,26 @@ class Track:
                 best = (d, self.cum[i] + ab.length() * f)
         return best
 
+    def _project(self, i, pos):
+        """Distance from pos to segment i and the distance along the track of the closest point."""
+        a, b = self.points[i], self.points[(i + 1) % len(self.points)]
+        ab = b - a
+        f = max(0.0, min(1.0, ((pos.x - a.x) * ab.x + (pos.y - a.y) * ab.y) / max(ab.lengthSquared(), 1e-9)))
+        d = math.hypot(pos.x - (a.x + ab.x * f), pos.y - (a.y + ab.y * f))
+        return d, self.cum[i] + ab.length() * f
+
+    def progress(self, pos, hint=None):
+        """(distance to centreline, s along the track, segment index) for a position.
+        Pass the previous index as `hint` to search only nearby segments (fast)."""
+        N = len(self.points)
+        indices = range(N) if hint is None else [(hint + k) % N for k in range(-15, 16)]
+        best = (1e18, 0.0, 0)
+        for i in indices:
+            d, s = self._project(i, pos)
+            if d < best[0]:
+                best = (d, s, i)
+        return best
+
     def is_near(self, x, y, margin=45.0):
         """True if (x, y) is on or close to the road (used to keep scenery off the track)."""
         return self.nearest(Vec3(x, y, 0))[0] < self.width / 2 + margin
