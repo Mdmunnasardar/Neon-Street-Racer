@@ -6,8 +6,18 @@ TITLE = "Neon Street Racer"
 
 # ---------------- Race ----------------
 TOTAL_LAPS = 3
+CHECKPOINT_COUNT = 8          # gates per lap: 1 start/finish line + 7 checkpoints
 AI_CAR_COUNT = 3
 AI_DIFFICULTY = 1.0           # Easy 0.85, Normal 1.0, Hard 1.15
+
+# ---------------- AI opponents (Task 6) ----------------
+AI_SPEED_FRACTION = 0.85      # AI top speed as a fraction of MAX_SPEED (before skill/difficulty)
+AI_SKILLS = [0.97, 0.93, 0.89, 0.85, 0.81]   # one value per AI car: 1.0 = fastest, lower = slower
+AI_CORNER_GRIP = 32.0         # higher = AI takes corners faster (speed = sqrt(grip / curvature))
+AI_MIN_CORNER_SPEED = 20.0
+AI_LOOKAHEAD = 14.0           # base distance (units) the AI looks ahead along the track
+AI_AVOID_DISTANCE = 18.0      # AI starts steering around a car this far ahead
+AI_STUCK_SECONDS = 1.5        # AI is put back on the track after being stuck this long
 COUNTDOWN_SECONDS = 3
 
 # ---------------- Car handling (units: world units / second) ----------------
@@ -43,7 +53,8 @@ WALL_THICKNESS = 1.2
 
 # ---------------- Collisions (Task 4) ----------------
 CAR_COLLIDER_SIZE = (1.9, 4.0, 1.0)   # width, length, height of the car's collision box
-COLLISION_SPEED_LOSS = 0.30   # speed lost on a hard hit (0.30 = 30%)
+COLLISION_SPEED_LOSS = 0.30   # speed lost on a hard wall hit (0.30 = 30%)
+CAR_HIT_SPEED_LOSS = 0.15     # speed lost by the car that rams another car from behind
 HIT_MIN_IMPACT = 4.0          # impact speed needed to count as a hard hit
 HIT_COOLDOWN = 0.25           # seconds between hard-hit penalties
 WALL_SCRAPE_DRAG = 0.6        # speed lost per second while scraping a wall
