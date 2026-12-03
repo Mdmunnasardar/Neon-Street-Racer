@@ -15,8 +15,10 @@ if os.environ.get("NSR_OFFSCREEN"):            # used by tests/smoke_test.py
 
 from environment import build_environment      # noqa: E402  (after prc settings)
 from player_car import PlayerCar               # noqa: E402
+from ai_car import AICar                       # noqa: E402
 from camera_controller import ChaseCamera      # noqa: E402
 from track import Track                        # noqa: E402
+from race_manager import RaceManager, format_time  # noqa: E402
 
 STATES = ["MENU", "TRACK_SELECT", "COUNTDOWN", "RACING", "PAUSED", "FINISHED"]
 
@@ -40,6 +42,10 @@ class Game(ShowBase):
         self.start_pos, self.start_heading = self.track.grid_slot(0)
         self.player.reset(self.start_pos, self.start_heading)
         self.hit_flash = 0.0
+        self.msg_timer = 0.0
+        self.race = RaceManager(self, self.track)
+        self.race.add_racer(self.player, "You", is_player=True)
+        self._build_ai_cars()
         self.cam_ctrl = ChaseCamera(self, self.player.root)
 
         self._build_ui()
@@ -49,6 +55,38 @@ class Game(ShowBase):
         self.accept("escape", self.on_escape)
         self.taskMgr.add(self.update, "update")
         self.change_state("MENU")
+
+    # ---------------- AI cars ----------------
+    def _build_ai_cars(self):
+        palette = [  # (body colour, glow colour)
+            ((0.1, 0.5, 1.0, 1), (1.0, 0.9, 0.1, 1)),
+            ((1.0, 0.85, 0.1, 1), (1.0, 0.2, 0.2, 1)),
+            ((0.2, 1.0, 0.4, 1), (1.0, 0.1, 0.8, 1)),
+            ((1.0, 0.45, 0.1, 1), (0.0, 1.0, 1.0, 1)),
+            ((0.9, 0.9, 0.95, 1), (0.4, 0.4, 1.0, 1)),
+        ]
+        self.ai_cars = []
+        for i in range(config.AI_CAR_COUNT):
+            slot = i + 1                                   # slot 0 is the player
+            side = 1 if slot % 2 == 0 else -1              # which side of the road this grid slot is on
+            body, glow = palette[i % len(palette)]
+            car = AICar(self.render, self.track,
+                        skill=config.AI_SKILLS[i % len(config.AI_SKILLS)],
+                        lane=side * self.track.width * 0.2,
+                        body_color=body, glow_color=glow, name=f"ai{i + 1}")
+            car.attach_collision(self.world)
+            self.ai_cars.append(car)
+            self.race.add_racer(car, f"AI {i + 1}")
+        self._place_cars_on_grid()
+
+    def _place_cars_on_grid(self):
+        self.player.reset(self.start_pos, self.start_heading)
+        for i, car in enumerate(self.ai_cars):
+            pos, heading = self.track.grid_slot(i + 1)
+            car.reset(pos, heading)
+
+    def _all_cars(self):
+        return [self.player] + self.ai_cars
 
     # ---------------- UI (simple text for now; real HUD in Task 9) ----------------
     def _build_ui(self):
@@ -64,6 +102,19 @@ class Game(ShowBase):
                                        shadow=(0, 0, 0, 1), mayChange=True)
         self.hit_text = OnscreenText(text="", pos=(0, -0.6), scale=0.09, fg=config.COLORS["yellow"],
                                      shadow=(0, 0, 0, 1), mayChange=True)
+        self.msg_text = OnscreenText(text="", pos=(0, 0.55), scale=0.1, fg=config.COLORS["yellow"],
+                                     shadow=(0, 0, 0, 1), mayChange=True)
+        self.wrong_text = OnscreenText(text="", pos=(0, 0.35), scale=0.16, fg=(1, 0.15, 0.15, 1),
+                                       shadow=(0, 0, 0, 1), mayChange=True)
+        self.lap_text = OnscreenText(text="", parent=self.a2dTopLeft, pos=(0.05, -0.19), scale=0.08,
+                                     fg=cyan, align=TextNode.ALeft, shadow=(0, 0, 0, 1), mayChange=True)
+        self.cp_text = OnscreenText(text="", parent=self.a2dTopLeft, pos=(0.05, -0.27), scale=0.05,
+                                    fg=mag, align=TextNode.ALeft, shadow=(0, 0, 0, 1), mayChange=True)
+        self.time_text = OnscreenText(text="", parent=self.a2dTopRight, pos=(-0.05, -0.1), scale=0.09,
+                                      fg=cyan, align=TextNode.ARight, shadow=(0, 0, 0, 1), mayChange=True)
+        self.laps_text = OnscreenText(text="", parent=self.a2dTopRight, pos=(-0.05, -0.19), scale=0.05,
+                                      fg=(0.85, 0.85, 0.95, 1), align=TextNode.ARight,
+                                      shadow=(0, 0, 0, 1), mayChange=True)
         self.state_text = OnscreenText(text="", parent=self.a2dTopLeft, pos=(0.05, -0.09),
                                        scale=0.05, fg=mag, align=TextNode.ALeft,
                                        shadow=(0, 0, 0, 1), mayChange=True)
@@ -73,8 +124,12 @@ class Game(ShowBase):
             align=TextNode.ALeft, shadow=(0, 0, 0, 1))
 
     def _clear_messages(self):
-        for t in (self.title_text, self.sub_text, self.big_text, self.hit_text):
+        for t in (self.title_text, self.sub_text, self.big_text, self.hit_text,
+                  self.msg_text, self.wrong_text):
             t.setText("")
+        self.msg_timer = 0.0
+        self.title_text.setPos(0, 0.25)          # back to the normal menu positions
+        self.sub_text.setPos(0, 0.05)
 
     # ---------------- state machine ----------------
     def change_state(self, new_state):
@@ -89,13 +144,14 @@ class Game(ShowBase):
 
     def _enter_MENU(self):
         self._clear_messages()
-        self.player.reset(self.start_pos, self.start_heading)
+        self._place_cars_on_grid()
         self.title_text.setText("NEON STREET RACER")
         self.sub_text.setText("Press ENTER to start    ESC to quit")
 
     def _enter_COUNTDOWN(self):
         self._clear_messages()
-        self.player.reset(self.start_pos, self.start_heading)
+        self.race.reset()
+        self._place_cars_on_grid()
         self.cam_ctrl.snap()
         self.countdown_left = float(config.COUNTDOWN_SECONDS)
 
@@ -104,15 +160,28 @@ class Game(ShowBase):
         if self.prev_state == "COUNTDOWN":
             self.big_text.setText("GO!")
             self.go_flash = 0.8
+            self.race.start()
 
     def _enter_PAUSED(self):
         self._clear_messages()
         self.title_text.setText("PAUSED")
         self.sub_text.setText("P resume    R restart    ESC main menu")
 
+    def _enter_FINISHED(self):
+        self._clear_messages()
+        self.race.stop()
+        r = self.race.player
+        laps = "\n".join(f"Lap {i + 1}   {format_time(t)}" for i, t in enumerate(r.lap_times))
+        self.title_text.setPos(0, 0.72)           # keep the summary above the car
+        self.sub_text.setPos(0, 0.56)
+        self.title_text.setText("FINISH!")
+        self.sub_text.setText(f"Total time  {format_time(r.finish_time)}\n"
+                              f"Best lap  {format_time(r.best_lap)}\n\n{laps}\n\n"
+                              "ENTER or R: race again     ESC: main menu")
+
     # ---------------- input handlers ----------------
     def on_enter(self):
-        if self.state == "MENU":
+        if self.state in ("MENU", "FINISHED"):
             self.change_state("COUNTDOWN")
 
     def on_pause(self):
@@ -122,7 +191,7 @@ class Game(ShowBase):
             self.change_state("RACING")
 
     def on_restart(self):
-        if self.state in ("COUNTDOWN", "RACING", "PAUSED"):
+        if self.state in ("COUNTDOWN", "RACING", "PAUSED", "FINISHED"):
             self.change_state("COUNTDOWN")
 
     def on_escape(self):
@@ -143,15 +212,20 @@ class Game(ShowBase):
             self.countdown_left -= dt
             self.big_text.setText(str(max(1, math.ceil(self.countdown_left))))
             self.player.update(dt, locked=True)
+            for ai in self.ai_cars:
+                ai.update(dt, racing=False)
             self.cam_ctrl.update(dt, ratio)
             if self.countdown_left <= 0:
                 self.change_state("RACING")
         elif self.state == "RACING":
             self.player.update(dt)
+            self._update_ai(dt)
             hit = self.player.handle_collisions(dt)
             if hit and hit["hard"]:
                 self.hit_flash = 0.7
-                self.hit_text.setText(f"CRASH!  -{int(config.COLLISION_SPEED_LOSS * 100)}% speed")
+                self.hit_text.setText("BUMP!" if hit["with_car"] else
+                                      f"CRASH!  -{int(config.COLLISION_SPEED_LOSS * 100)}% speed")
+            self._handle_race_events(self.race.update(dt))
             self.cam_ctrl.update(dt, ratio)
             if self.hit_flash > 0:
                 self.hit_flash -= dt
@@ -161,10 +235,55 @@ class Game(ShowBase):
                 self.go_flash -= dt
                 if self.go_flash <= 0:
                     self.big_text.setText("")
+            if self.msg_timer > 0:
+                self.msg_timer -= dt
+                if self.msg_timer <= 0:
+                    self.msg_text.setText("")
+        elif self.state == "FINISHED":
+            self.player.update(dt, locked=True)          # the car coasts to a stop
+            self._update_ai(dt)
+            self.player.handle_collisions(dt)
+            self.cam_ctrl.update(dt, ratio)
         # PAUSED: nothing moves
 
         if self.state in ("COUNTDOWN", "RACING", "PAUSED"):
             self.speed_text.setText(f"{self.player.get_speed_kmh():.0f} km/h")
         else:
             self.speed_text.setText("")
+        self._update_race_text()
         return task.cont
+
+    def _update_ai(self, dt):
+        for ai in self.ai_cars:
+            ai.update(dt, [c for c in self._all_cars() if c is not ai])
+            ai.handle_collisions(dt)
+
+    def _handle_race_events(self, events):
+        for ev in events:
+            if ev[0] == "lap" and ev[1].is_player:
+                self.msg_text.setText(f"Lap {len(ev[1].lap_times)} complete   {format_time(ev[2])}")
+                self.msg_timer = 2.5
+            elif ev[0] == "finish" and ev[1].is_player:
+                self.change_state("FINISHED")
+
+    def _update_race_text(self):
+        """Temporary race read-out (the proper HUD comes in Task 9)."""
+        if self.state not in ("COUNTDOWN", "RACING", "PAUSED", "FINISHED"):
+            self.lap_text.setText("")
+            self.cp_text.setText("")
+            self.time_text.setText("")
+            self.laps_text.setText("")
+            self.wrong_text.setText("")
+            return
+        r = self.race.player
+        total_cp = len(self.race.gates) - 1
+        self.lap_text.setText(f"LAP {min(r.lap, self.race.total_laps)} / {self.race.total_laps}")
+        if not r.started:
+            self.cp_text.setText("Cross the start line")
+        else:
+            self.cp_text.setText(f"Checkpoint {r.passed} / {total_cp}")
+        shown = r.finish_time if r.finished else self.race.time
+        self.time_text.setText(format_time(shown))
+        self.laps_text.setText(f"Lap time  {format_time(self.race.current_lap_time())}\n"
+                               f"Best lap  {format_time(r.best_lap)}")
+        self.wrong_text.setText("WRONG WAY!" if r.wrong_way and self.state == "RACING" else "")
