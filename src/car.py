@@ -167,6 +167,7 @@ class Car:
         """throttle/brake in 0..1, steer in -1 (right) .. +1 (left)."""
         max_speed = config.MAX_SPEED * speed_mult
         accel = config.ACCELERATION * accel_mult
+        start_speed = self.speed
 
         if throttle > 0:
             # accelerate harder at low speed, ease off near top speed
@@ -184,7 +185,12 @@ class Car:
             else:
                 self.speed -= math.copysign(f, self.speed)
 
-        self.speed = _clamp(self.speed, -config.REVERSE_MAX_SPEED, max_speed)
+        if self.speed > max_speed:
+            # above top speed (a boost just ended): slow down smoothly instead of snapping,
+            # even if the throttle is still pressed
+            self.speed = max(max_speed, min(self.speed, start_speed - config.OVERSPEED_DECAY * dt))
+        else:
+            self.speed = _clamp(self.speed, -config.REVERSE_MAX_SPEED, max_speed)
 
         # steering depends on speed: none when parked, full at STEER_FULL_SPEED, damped near top speed
         ratio = abs(self.speed) / config.MAX_SPEED

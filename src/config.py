@@ -42,7 +42,10 @@ NITRO_MULT_SPEED = 1.5
 NITRO_MULT_ACCEL = 2.0
 NITRO_DRAIN = 25.0
 NITRO_RECHARGE = 10.0
-NITRO_MIN_RESTART = 15.0
+NITRO_MIN_RESTART = 15.0      # after running empty, the bar must refill to this before boosting again
+NITRO_MAX = 100.0
+OVERSPEED_DECAY = 14.0        # how fast (units/s per second) the car slows back to normal top speed after a boost
+NITRO_FLAME_RATE = 150        # flame particles per second while boosting (lower on a slow PC)
 
 # ---------------- Track (Task 4) ----------------
 TRACK_WIDTH = 26.0            # road width
@@ -67,7 +70,7 @@ CAM_LOOK_HEIGHT = 1.2
 CAM_SMOOTH = 6.0              # higher = camera sticks tighter to the car
 CAM_BASE_FOV = 70.0
 CAM_SPEED_FOV = 14.0          # extra FOV at top speed
-CAM_NITRO_FOV = 12.0          # extra FOV while nitro is on
+CAM_NITRO_FOV = 10.0          # extra FOV while nitro is on
 
 # ---------------- Look ----------------
 COLORS = {
