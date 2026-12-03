@@ -1,4 +1,3 @@
-"""Laps, timer, positions, results (Tasks 5, 7)."""
 """Race logic: checkpoints, lap validation, race timer, finish, wrong-way detection (Task 5)."""
 import math
 from panda3d.core import Point3, Vec3
@@ -46,6 +45,8 @@ class Racer:
         self.hint = None
         self.wrong_time = 0.0
         self.wrong_way = False
+        self.progress = 0.0       # total distance driven along the track (used for the positions)
+        self.position = 0         # current race position, 1 = leading
 
     @property
     def best_lap(self):
@@ -63,6 +64,8 @@ class RaceManager:
         self.player = None
         self.time = 0.0
         self.running = False
+        self.order = []           # racers sorted by position (1st first)
+        self.results = []         # final results, filled when the race ends
         self._build_arches()
 
     # ------------------------------------------------------------ setup
@@ -76,8 +79,10 @@ class RaceManager:
     def reset(self):
         self.time = 0.0
         self.running = False
+        self.results = []
         for r in self.racers:
             r.reset()
+        self.order = list(self.racers)
         self._refresh_arches()
 
     def start(self):
@@ -92,7 +97,7 @@ class RaceManager:
 
     # ------------------------------------------------------------ per frame
     def update(self, dt):
-        """Advance the race clock and check gates. Returns a list of events:
+        """Advance the race clock, check gates, update positions. Returns a list of events:
         ('start', racer) ('checkpoint', racer, n) ('lap', racer, lap_time) ('finish', racer)"""
         events = []
         if not self.running:
@@ -106,10 +111,54 @@ class RaceManager:
                 self._check_gate(r, r.prev_pos, pos, dt, events)
             r.prev_pos = pos
             if r.is_player:
-                self._check_wrong_way(r, pos, dt)
+                self._check_wrong_way(r, dt)
         if any(e[1] is self.player for e in events):
             self._refresh_arches()
+        self.update_standings()
         return events
+
+    # ------------------------------------------------------------ positions
+    def update_standings(self):
+        """Work out how far each car has got and sort the racers into race positions."""
+        L = self.track.length
+        for r in self.racers:
+            if r.finished:
+                continue
+            _, s, r.hint = self.track.progress(r.car.root.getPos(), r.hint)
+            # unwrap s (which jumps from L back to 0 at the finish line) so that it always
+            # lies close to the gate the car is heading for next
+            s_exp = 0.0 if not r.started else (L if r.next_gate == 0 else self.gates[r.next_gate].s)
+            s += L * round((s_exp - s) / L)
+            r.progress = len(r.lap_times) * L + s
+        # finished cars rank by finishing time; the rest by distance driven
+        self.order = sorted(self.racers, key=lambda r: (0, r.finish_time) if r.finished else (1, -r.progress))
+        for i, r in enumerate(self.order):
+            r.position = i + 1
+
+    def get_position(self, car):
+        """Race position (1 = leading) of a car object."""
+        for r in self.racers:
+            if r.car is car:
+                return r.position
+        return 0
+
+    def get_standings(self):
+        """Racers sorted by position."""
+        return list(self.order)
+
+    def finish_race(self):
+        """End the race (the player has finished) and freeze the final results."""
+        self.running = False
+        self.update_standings()
+        self.results = [{
+            "position": r.position, "name": r.name, "is_player": r.is_player,
+            "finished": r.finished, "time": r.finish_time, "best_lap": r.best_lap,
+            "laps_done": len(r.lap_times),
+        } for r in self.order]
+
+    @property
+    def winner(self):
+        return self.results[0]["name"] if self.results else None
 
     def _check_gate(self, r, prev, cur, dt, events):
         gate = self.gates[r.next_gate]
@@ -146,13 +195,12 @@ class RaceManager:
             events.append(("checkpoint", r, r.next_gate))
             r.next_gate = (r.next_gate + 1) % len(self.gates)
 
-    def _check_wrong_way(self, r, pos, dt):
-        d, s, idx = self.track.progress(pos, r.hint)
-        r.hint = idx
+    def _check_wrong_way(self, r, dt):
+        _, _, r.hint = self.track.progress(r.car.root.getPos(), r.hint)
         fwd = r.car.root.getQuat().getForward()
         fwd.setZ(0)
         move = fwd if r.car.speed >= 0 else -fwd
-        if abs(r.car.speed) > 5 and move.dot(self.track.tangents[idx]) < -0.3:
+        if abs(r.car.speed) > 5 and move.dot(self.track.tangents[r.hint]) < -0.3:
             r.wrong_time += dt
         else:
             r.wrong_time = 0.0
