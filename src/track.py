@@ -134,10 +134,11 @@ class Track:
         return self.nearest(Vec3(x, y, 0))[0] < self.width / 2 + margin
 
     def grid_slot(self, index):
-        """Starting position (Point3) and heading for grid slot 0, 1, 2, ... (2 cars per row)."""
-        row = index // 2
+        """Starting position (Point3) and heading for grid slot 0, 1, 2, ...
+        Slots alternate between the left and right side and are staggered 5 units apart,
+        so the starting order is always slot 0 (pole position) first."""
         side = 1 if index % 2 == 0 else -1
-        pos, tan = self.point_at(self.length - 5.0 - row * 9.0)
+        pos, tan = self.point_at(self.length - 5.0 - index * 5.0)
         left = Vec3(-tan.y, tan.x, 0)
         pos = pos + left * (side * self.width * 0.2)
         return Point3(pos.x, pos.y, 0), heading_from_vec(tan)
