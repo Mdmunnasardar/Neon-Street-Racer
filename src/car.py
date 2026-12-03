@@ -1,8 +1,7 @@
-"""Base Car class: model, kinematic movement, Bullet body (Task 3)."""
 """Base Car class: 3D model built from primitives + kinematic arcade movement (Task 3)."""
 import math
 from panda3d.core import NodePath, Point3, TransformState, Vec3
-from panda3d.bullet import BulletBoxShape, BulletRigidBodyNode  # type: ignore[reportMissingImports]
+from panda3d.bullet import BulletBoxShape, BulletRigidBodyNode
 import config
 from shapes import make_box, make_cylinder
 
@@ -93,17 +92,18 @@ class Car:
         world.attachRigidBody(node)
 
     def handle_collisions(self, dt):
-        """Push the car out of whatever it touches and apply the speed penalty.
-        Returns None, or a dict {"impact": float, "hard": bool} when something was hit."""
+        """Push the car out of whatever it touches (walls or other cars) and apply the speed penalty.
+        Returns None, or a dict {"impact": float, "hard": bool, "with_car": bool} when something was hit."""
         if self.world is None:
             return None
         self.hit_cooldown = max(0.0, self.hit_cooldown - dt)
-        # one tiny step so Bullet notices where the car moved to (the car is kinematic)
+        # one tiny step so Bullet notices where the cars moved to (they are kinematic)
         self.world.doPhysics(0.001, 1, 0.001)
+        own_name = self.collider.node().getName()
         result = self.world.contactTest(self.collider.node())
         # Copy the numbers out of each contact right away: Bullet's contact objects are
         # temporary, and keeping a reference to one after the loop gives garbage values.
-        best_depth, n, hit_point = 0.0, None, None
+        best_depth, n, hit_point, with_car = 0.0, None, None, False
         for c in result.getContacts():
             mp = c.getManifoldPoint()
             depth = mp.getDistance()
@@ -112,30 +112,36 @@ class Car:
             if not (nrm.lengthSquared() > 0.25):        # skip empty / NaN normals
                 continue
             if depth < best_depth:
+                names = (c.getNode0().getName(), c.getNode1().getName())
+                other = names[1] if names[0] == own_name else names[0]
                 best_depth, n, hit_point = depth, nrm, Point3(mp.getPositionWorldOnB())
+                with_car = other.endswith("_collider")
         if n is None:
             return None
 
         n.normalize()
         car_pos = self.root.getPos()
-        if n.dot(car_pos - hit_point) < 0:               # make the normal point away from the wall
+        if n.dot(car_pos - hit_point) < 0:               # make the normal point away from what we hit
             n = -n
-        self.root.setPos(car_pos + n * (-best_depth + 0.02))     # push out of the wall
+        # walls: push out fully. Other cars: both cars move, so each takes a share.
+        share = 0.6 if with_car else 1.0
+        self.root.setPos(car_pos + n * (-best_depth * share + 0.02))
 
         fwd = self.root.getQuat().getForward()
         fwd.setZ(0)
         move_dir = fwd if self.speed >= 0 else -fwd
-        impact = -(move_dir * abs(self.speed)).dot(n)            # speed going into the wall
+        impact = -(move_dir * abs(self.speed)).dot(n)            # speed going into the obstacle
         hard = False
         if impact > config.HIT_MIN_IMPACT and self.hit_cooldown <= 0:
-            self.speed *= 1.0 - config.COLLISION_SPEED_LOSS
+            loss = config.CAR_HIT_SPEED_LOSS if with_car else config.COLLISION_SPEED_LOSS
+            self.speed *= 1.0 - loss
             self.hit_cooldown = config.HIT_COOLDOWN
             hard = True
-        else:
+        elif not with_car:
             self.speed *= max(0.0, 1.0 - config.WALL_SCRAPE_DRAG * dt)   # scraping drag
 
-        # turn the car so it slides along the wall instead of sticking to it
-        if self.speed > 1.0:
+        # turn the car so it slides along a wall instead of sticking to it
+        if not with_car and self.speed > 1.0:
             t = Vec3(-n.y, n.x, 0)
             if move_dir.dot(t) < 0:
                 t = -t
@@ -143,7 +149,7 @@ class Car:
                 target_h = math.degrees(math.atan2(-t.x, t.y))
                 diff = (target_h - self.root.getH() + 180.0) % 360.0 - 180.0
                 self.root.setH(self.root.getH() + diff * min(1.0, config.WALL_SLIDE_TURN * dt))
-        return {"impact": impact, "hard": hard}
+        return {"impact": impact, "hard": hard, "with_car": with_car}
 
     # ---------- state ----------
     def reset(self, pos=(0, 0, 0), heading=0.0):
