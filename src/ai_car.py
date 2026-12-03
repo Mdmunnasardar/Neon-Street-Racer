@@ -1,4 +1,3 @@
-"""AI waypoint following, skill, avoidance (Task 6)."""
 """AICar: a computer-driven racing car that follows the track (Task 6)."""
 import math
 import random
@@ -32,8 +31,9 @@ class AICar(Car):
         self._reset_ai()
 
     # ------------------------------------------------------------------
-    def update(self, dt, others=(), racing=True):
-        """others: the other cars on the track (used to avoid crashing into them)."""
+    def update(self, dt, others=(), racing=True, stopping=False):
+        """others: the other cars on the track (used to avoid crashing into them).
+        stopping=True: the race is over, so brake to a halt while staying on the road."""
         if not racing:                        # countdown: engine idles
             Car.update(self, dt, 0, 0, 0)
             return
@@ -77,6 +77,8 @@ class AICar(Car):
         cap = config.AI_SPEED_FRACTION * self.skill * config.AI_DIFFICULTY    # share of MAX_SPEED
         v_target = min(config.MAX_SPEED * cap, math.sqrt(config.AI_CORNER_GRIP / curvature))
         v_target = max(v_target, config.AI_MIN_CORNER_SPEED * self.skill) * slow
+        if stopping:
+            v_target = 0.0
 
         if self.speed < v_target:
             throttle, brake = 1.0, 0.0
@@ -87,6 +89,8 @@ class AICar(Car):
         Car.update(self, dt, throttle, brake, steer, speed_mult=cap)
 
         # --- stuck? put the car back on the track
+        if stopping:
+            return
         if abs(self.speed) < 3.0:
             self.stuck_time += dt
         else:
