@@ -1,4 +1,4 @@
-"""Game class + state machine: ties together track, cars, race logic, HUD and effects."""
+"""Game class + state machine: ties together track, cars, race logic, HUD, menus and effects."""
 import math
 import os
 from direct.showbase.ShowBase import ShowBase
@@ -21,6 +21,7 @@ from camera_controller import ChaseCamera      # noqa: E402
 from track import Track                        # noqa: E402
 from race_manager import RaceManager, format_time  # noqa: E402
 from hud import HUD, ordinal                   # noqa: E402
+from menu import Menu                          # noqa: E402
 
 STATES = ["MENU", "TRACK_SELECT", "COUNTDOWN", "RACING", "PAUSED", "FINISHED"]
 HINT_SECONDS = 10.0                            # how long the controls hint stays on screen
@@ -53,7 +54,13 @@ class Game(ShowBase):
         self._build_ui()
         self.hud = HUD(self, racer_count=1 + len(self.ai_cars))
         self.hud.hide()
-        self.accept("enter", self.on_enter)
+        self.menu = Menu(self, {
+            "start": lambda: self.change_state("COUNTDOWN"),
+            "quit": self.userExit,
+            "resume": lambda: self.change_state("RACING"),
+            "restart": lambda: self.change_state("COUNTDOWN"),
+            "main_menu": lambda: self.change_state("MENU"),
+        })
         self.accept("p", self.on_pause)
         self.accept("r", self.on_restart)
         self.accept("escape", self.on_escape)
@@ -94,24 +101,15 @@ class Game(ShowBase):
     def _all_cars(self):
         return [self.player] + self.ai_cars
 
-    # ---------------- menu / pause / finish text (proper menus come in Task 10) ----------------
+    # ---------------- small helpers ----------------
     def _build_ui(self):
-        cyan, mag = config.COLORS["cyan"], config.COLORS["magenta"]
-        self.title_text = OnscreenText(text="", pos=(0, 0.25), scale=0.14, fg=cyan,
-                                       shadow=(0, 0, 0, 1), mayChange=True)
-        self.sub_text = OnscreenText(text="", pos=(0, 0.05), scale=0.06, fg=mag,
-                                     shadow=(0, 0, 0, 1), mayChange=True)
         self.state_text = None
         if config.DEBUG_STATE_LABEL:
             self.state_text = OnscreenText(text="", parent=self.a2dBottomLeft, pos=(0.05, 0.12),
-                                           scale=0.04, fg=mag, align=TextNode.ALeft,
+                                           scale=0.04, fg=config.COLORS["magenta"], align=TextNode.ALeft,
                                            shadow=(0, 0, 0, 1), mayChange=True)
 
     def _clear_messages(self):
-        self.title_text.setText("")
-        self.sub_text.setText("")
-        self.title_text.setPos(0, 0.25)          # back to the normal menu positions
-        self.sub_text.setPos(0, 0.05)
         if getattr(self, "hud", None):
             self.hud.clear_messages()
 
@@ -123,6 +121,7 @@ class Game(ShowBase):
             getattr(self, f"_exit_{old}", lambda: None)()
         self.prev_state = old
         self.state = new_state
+        self.menu.hide()                     # each state shows its own screen (or none)
         if self.state_text:
             self.state_text.setText(f"State: {new_state}")
         getattr(self, f"_enter_{new_state}", lambda: None)()
@@ -131,8 +130,7 @@ class Game(ShowBase):
         self._clear_messages()
         self.hud.hide()
         self._place_cars_on_grid()
-        self.title_text.setText("NEON STREET RACER")
-        self.sub_text.setText("Press ENTER to start    ESC to quit")
+        self.menu.show_main()
 
     def _enter_COUNTDOWN(self):
         self._clear_messages()
@@ -144,38 +142,36 @@ class Game(ShowBase):
         self.hud.show()
 
     def _enter_RACING(self):
-        self.title_text.setText("")
-        self.sub_text.setText("")
         if self.prev_state == "COUNTDOWN":
             self.hud.flash_go()
             self.race.start()
 
     def _enter_PAUSED(self):
-        self.title_text.setText("PAUSED")
-        self.sub_text.setText("P resume    R restart    ESC main menu")
+        self.menu.show_pause()
 
     def _enter_FINISHED(self):
         self._clear_messages()
         self.hud.hide()
         self.race.finish_race()
         r = self.race.player
-        total = len(self.race.results)
-        self.title_text.setPos(0, 0.72)           # keep the summary above the car
-        self.sub_text.setPos(0, 0.56)
-        self.title_text.setText("YOU WON!" if r.position == 1 else f"FINISHED  {ordinal(r.position)}")
-        lines = []
+        rows = []
         for res in self.race.results:
-            when = format_time(res["time"]) if res["finished"] else f"did not finish  (lap {res['laps_done'] + 1})"
-            mark = "   <-- you" if res["is_player"] else ""
-            lines.append(f"{res['position']}. {res['name']}   {when}{mark}")
-        self.sub_text.setText(f"Position {r.position} / {total}     Winner: {self.race.winner}\n"
-                              f"Your time  {format_time(r.finish_time)}     Best lap  {format_time(r.best_lap)}\n\n"
-                              + "\n".join(lines) + "\n\nENTER or R: race again     ESC: main menu")
+            when = format_time(res["time"]) if res["finished"] else f"DNF  (lap {res['laps_done'] + 1})"
+            rows.append((res["position"], res["name"], when, res["is_player"]))
+        self.menu.show_results({
+            "title": "YOU WON!" if r.position == 1 else f"FINISHED  {ordinal(r.position)}",
+            "won": r.position == 1,
+            "winner": self.race.winner,
+            "position": f"{r.position} / {len(rows)}",
+            "total_time": format_time(r.finish_time),
+            "best_lap": format_time(r.best_lap),
+            "rows": rows,
+        })
 
     # ---------------- input handlers ----------------
     def on_enter(self):
-        if self.state in ("MENU", "FINISHED"):
-            self.change_state("COUNTDOWN")
+        """ENTER / SPACE are handled by the menu itself; this stays for convenience."""
+        self.menu.activate()
 
     def on_pause(self):
         if self.state == "RACING":
@@ -189,7 +185,8 @@ class Game(ShowBase):
 
     def on_escape(self):
         if self.state == "MENU":
-            self.userExit()
+            if not self.menu.back():             # inside "Instructions" ESC just goes back
+                self.userExit()
         else:
             self.change_state("MENU")
 
@@ -230,6 +227,7 @@ class Game(ShowBase):
             self.player.handle_collisions(dt)
             self.cam_ctrl.update(dt, ratio)
         # PAUSED: nothing moves
+        self.menu.update(dt)
 
         if self.state in ("COUNTDOWN", "RACING", "PAUSED"):
             if self.hint_time > 0:
