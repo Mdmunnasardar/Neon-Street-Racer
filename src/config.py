@@ -81,4 +81,5 @@ COLORS = {
     "white": (1.0, 1.0, 1.0, 1),
 }
 FOG_DENSITY = 0.004
+DEBUG_STATE_LABEL = False     # True shows the current game state in the top-left corner
 QUALITY_HIGH = True           # set False on a low-end PC (disables heavy effects later)
