@@ -1,11 +1,20 @@
-"""Neon ground, lights, fog and skyline (Task 2)."""
+"""The neon world: grid ground, gradient sky with stars and a retro sun, glowing buildings,
+animated neon signs and street lamps (Tasks 2 and 11)."""
+import math
 import random
-from panda3d.core import (AmbientLight, CardMaker, DirectionalLight, Fog, PNMImage,
-                          Texture, TextureStage, Vec4)
+from panda3d.core import (AmbientLight, CardMaker, ColorBlendAttrib, CompassEffect, DirectionalLight,
+                          Fog, GeomPoints, Geom, GeomNode, GeomVertexData, GeomVertexFormat,
+                          GeomVertexWriter, NodePath, PNMImage, Point3, Texture, TextNode,
+                          TextureStage, Vec3, Vec4)
 import config
-from shapes import make_box
+from shapes import build_mesh, make_box, make_textured_box
+from track import heading_from_vec
+
+NEON = [config.COLORS["cyan"], config.COLORS["magenta"], config.COLORS["yellow"]]
+SIGN_WORDS = ["NEON", "RACE", "BAR", "24H", "DRIFT", "HOTEL", "CYBER", "GO!", "ARCADE", "TURBO", "CLUB"]
 
 
+# ---------------------------------------------------------------------- textures
 def _grid_texture(size=256, line=3):
     img = PNMImage(size, size, 3)
     img.fill(0.01, 0.0, 0.05)
@@ -22,52 +31,288 @@ def _grid_texture(size=256, line=3):
     return tex
 
 
-def build_environment(base, avoid=None):
-    """avoid(x, y) -> True means 'do not put a building here' (used to keep the track clear)."""
-    render = base.render
-    root = render.attachNewNode("environment")
+def _window_texture(rng, cells=16, cell_px=8):
+    """Dark facade with randomly lit windows (yellow, cyan, white, pink)."""
+    size = cells * cell_px
+    img = PNMImage(size, size, 3)
+    img.fill(0.025, 0.025, 0.07)
+    palette = [(1.0, 0.85, 0.4), (0.4, 0.9, 1.0), (1.0, 1.0, 0.9), (1.0, 0.4, 0.85)]
+    for cy in range(cells):
+        for cx in range(cells):
+            if rng.random() < 0.40:
+                r, g, b = rng.choice(palette)
+                k = rng.uniform(0.45, 1.0)
+                for y in range(1, cell_px - 2):
+                    for x in range(2, cell_px - 2):
+                        img.setXel(cx * cell_px + x, cy * cell_px + y, r * k, g * k, b * k)
+    tex = Texture("windows")
+    tex.load(img)
+    tex.setWrapU(Texture.WMRepeat)
+    tex.setWrapV(Texture.WMRepeat)
+    tex.setMinfilter(Texture.FTLinearMipmapLinear)
+    tex.setAnisotropicDegree(4)
+    return tex
 
-    # ground (flat card lying on XY plane, tiled neon grid)
-    size = 3000
-    cm = CardMaker("ground")
-    cm.setFrame(-size / 2, size / 2, -size / 2, size / 2)
-    ground = root.attachNewNode(cm.generate())
-    ground.setP(-90)
-    ground.setTexture(_grid_texture())
-    ground.setTexScale(TextureStage.getDefault(), size / 20.0, size / 20.0)
-    ground.setLightOff()
 
-    # lights
-    amb = AmbientLight("ambient")
-    amb.setColor(Vec4(0.42, 0.42, 0.58, 1))
-    render.setLight(render.attachNewNode(amb))
-    sun = DirectionalLight("sun")
-    sun.setColor(Vec4(0.9, 0.9, 1.0, 1))
-    sun_np = render.attachNewNode(sun)
-    sun_np.setHpr(-35, -55, 0)
-    render.setLight(sun_np)
+def _sun_texture(size=256):
+    """Retro sun: yellow-to-pink disc with horizontal cut-outs in the lower half."""
+    img = PNMImage(size, size, 4)
+    c = (size - 1) / 2.0
+    for y in range(size):
+        for x in range(size):
+            d = math.hypot(x - c, y - c) / c
+            if d > 1.0:
+                img.setXelA(x, y, 0, 0, 0, 0)
+                continue
+            f = y / size                                    # 0 = top, 1 = bottom
+            a = 1.0 - max(0.0, d - 0.94) / 0.06            # soft edge
+            if f > 0.5 and (y % 22) < (f - 0.5) * 2 * 14:   # stripes get thicker towards the bottom
+                a = 0.0
+            r, g, b = 1.0, 0.85 - 0.75 * f, 0.15 + 0.6 * f
+            img.setXelA(x, y, r, g, b, max(0.0, a))
+    tex = Texture("sun")
+    tex.load(img)
+    return tex
 
-    # fog + sky colour
-    bg = config.COLORS["bg"]
-    base.setBackgroundColor(*bg)
-    fog = Fog("fog")
-    fog.setColor(*bg[:3])
-    fog.setExpDensity(config.FOG_DENSITY)
-    render.setFog(fog)
 
-    # skyline of dark buildings with neon roof strips (decoration, far from the start)
-    rng = random.Random(7)
-    neon = [config.COLORS["cyan"], config.COLORS["magenta"], config.COLORS["yellow"]]
-    for _ in range(130):
-        x, y = rng.uniform(-750, 750), rng.uniform(-750, 750)
-        if avoid is not None and avoid(x, y):
-            continue
-        w, d, h = rng.uniform(10, 24), rng.uniform(10, 24), rng.uniform(14, 70)
-        b = make_box(w, d, h, (0.05, 0.05, 0.14, 1), "building")
-        b.reparentTo(root)
-        b.setPos(x, y, h / 2)
-        strip = make_box(w + 0.4, d + 0.4, 0.6, rng.choice(neon), "neon_strip")
-        strip.reparentTo(root)
-        strip.setPos(x, y, h)
-        strip.setLightOff()
-    return root
+def _additive(np):
+    np.setAttrib(ColorBlendAttrib.make(ColorBlendAttrib.MAdd, ColorBlendAttrib.OIncomingAlpha,
+                                       ColorBlendAttrib.OOne))
+
+
+# ---------------------------------------------------------------------- the world
+class Environment:
+    def __init__(self, base, track):
+        self.base, self.track = base, track
+        self.high = config.QUALITY_HIGH
+        self.t = 0.0
+        self.root = base.render.attachNewNode("environment")
+        self.building_spots = []          # (x, y, radius) - handy for tests
+        self.pulsers = []                 # (node, phase, speed, low)  neon that breathes
+        self.signs = []                   # (node, phase, speed)
+        self.beacons = None
+        self._ground()
+        self._lights_and_fog()
+        self._sky()
+        self._buildings()
+        if self.high:
+            self._lamps()
+
+    # ------------------------------------------------------------------ ground, light, fog
+    def _ground(self):
+        size = 3000
+        cm = CardMaker("ground")
+        cm.setFrame(-size / 2, size / 2, -size / 2, size / 2)
+        ground = self.root.attachNewNode(cm.generate())
+        ground.setP(-90)
+        ground.setTexture(_grid_texture())
+        ground.setTexScale(TextureStage.getDefault(), size / 20.0, size / 20.0)
+        ground.setLightOff()
+
+    def _lights_and_fog(self):
+        render = self.base.render
+        amb = AmbientLight("ambient")
+        amb.setColor(Vec4(0.42, 0.42, 0.58, 1))
+        render.setLight(render.attachNewNode(amb))
+        sun = DirectionalLight("sun")
+        sun.setColor(Vec4(0.9, 0.9, 1.0, 1))
+        sun_np = render.attachNewNode(sun)
+        sun_np.setHpr(-35, -55, 0)
+        render.setLight(sun_np)
+        self.base.setBackgroundColor(*config.FOG_COLOR, 1)
+        fog = Fog("fog")
+        fog.setColor(*config.FOG_COLOR)
+        fog.setExpDensity(config.FOG_DENSITY)
+        render.setFog(fog)
+
+    # ------------------------------------------------------------------ sky
+    def _sky(self):
+        R = 1800.0
+        # (elevation in degrees, colour): fog colour at the horizon, a pink glow just above it, then dark blue
+        rings = [(-20, config.FOG_COLOR), (0, config.FOG_COLOR), (5, (0.55, 0.05, 0.45)),
+                 (12, (0.25, 0.02, 0.38)), (25, (0.09, 0.01, 0.25)), (50, (0.03, 0.0, 0.13)),
+                 (90, (0.01, 0.0, 0.05))]
+        segs = 40
+        verts, tris = [], []
+        for el, col in rings:
+            e = math.radians(el)
+            for k in range(segs):
+                a = 2 * math.pi * k / segs
+                p = (R * math.cos(e) * math.cos(a), R * math.cos(e) * math.sin(a), R * math.sin(e))
+                verts.append((p, (0, 0, -1), (col[0], col[1], col[2], 1)))
+        for r in range(len(rings) - 1):
+            for k in range(segs):
+                a, b = r * segs + k, r * segs + (k + 1) % segs
+                tris += [(a, b, b + segs), (a, b + segs, a + segs)]
+        dome = build_mesh("sky", verts, tris)
+        dome.reparentTo(self.base.camera)
+        dome.setEffect(CompassEffect.make(self.base.render))     # follows the camera but never turns
+        dome.setLightOff()
+        dome.setFogOff()
+        dome.setDepthWrite(False)
+        dome.setDepthTest(False)
+        dome.setBin("background", 0)
+        self.sky = dome
+
+        if self.high:
+            rng = random.Random(3)
+            vdata = GeomVertexData("stars", GeomVertexFormat.getV3c4(), Geom.UHStatic)
+            vw = GeomVertexWriter(vdata, "vertex")
+            cw = GeomVertexWriter(vdata, "color")
+            prim = GeomPoints(Geom.UHStatic)
+            for i in range(420):
+                e = math.radians(rng.uniform(8, 88))
+                a = rng.uniform(0, 2 * math.pi)
+                vw.addData3(R * 0.97 * math.cos(e) * math.cos(a), R * 0.97 * math.cos(e) * math.sin(a),
+                            R * 0.97 * math.sin(e))
+                k = rng.uniform(0.35, 1.0)
+                tint = rng.choice([(1, 1, 1), (0.7, 0.9, 1), (1, 0.75, 0.95)])
+                cw.addData4(tint[0] * k, tint[1] * k, tint[2] * k, 1)
+                prim.addVertex(i)
+            geom = Geom(vdata)
+            geom.addPrimitive(prim)
+            node = GeomNode("stars")
+            node.addGeom(geom)
+            stars = dome.attachNewNode(node)
+            stars.setRenderModeThickness(2.5)
+            stars.setBin("background", 1)
+
+            cm = CardMaker("sun")
+            cm.setFrame(-0.5, 0.5, -0.5, 0.5)
+            sun = dome.attachNewNode(cm.generate())
+            sun.setTexture(_sun_texture())
+            sun.setTransparency(1)
+            ang = math.radians(35)
+            sun.setPos(R * 0.9 * math.cos(ang), R * 0.9 * math.sin(ang), R * 0.9 * math.sin(math.radians(13)))
+            sun.setBillboardPointEye()
+            sun.setScale(650)
+            sun.setBin("background", 2)
+
+    # ------------------------------------------------------------------ buildings + neon
+    def _buildings(self):
+        track, W = self.track, self.track.width
+        rng = random.Random(11)
+        tex = _window_texture(rng)
+        bld = self.root.attachNewNode("buildings")
+        bld.setTexture(tex)
+        bld.setLightOff()                                    # lit windows glow by themselves
+        groups = [self.root.attachNewNode(f"neon_group{i}") for i in range(3)]
+        for g in groups:
+            g.setLightOff()
+        beacons = self.root.attachNewNode("beacons")
+        beacons.setLightOff()
+        signs_root = self.root.attachNewNode("signs")
+        signs_root.setLightOff()
+
+        wanted = 140 if self.high else 60
+        placed = 0
+        for _ in range(wanted * 12):
+            if placed >= wanted:
+                break
+            s = rng.uniform(0, track.length)
+            pos, tan = track.point_at(s)
+            left = Vec3(-tan.y, tan.x, 0)
+            side = rng.choice((-1, 1))
+            c = pos + left * (side * (W / 2 + 22 + rng.uniform(0, 80)))
+            w, d, h = rng.uniform(14, 30), rng.uniform(14, 30), rng.uniform(22, 95)
+            r = math.hypot(w, d) / 2
+            if track.nearest(c)[0] < W / 2 + 10 + r:        # never on or right next to the road
+                continue
+            if any((c.x - px) ** 2 + (c.y - py) ** 2 < (r + pr + 5) ** 2 for px, py, pr in self.building_spots):
+                continue
+            self.building_spots.append((c.x, c.y, r))
+            placed += 1
+            heading = heading_from_vec(tan)
+            k = rng.uniform(0.7, 1.0)
+            b = make_textured_box(w, d, h, (k, k, k, 1), name="building")
+            b.reparentTo(bld)
+            b.setPos(c.x, c.y, h / 2)
+            b.setH(heading)
+            gi = rng.randrange(3)
+            strip = make_box(w + 0.5, d + 0.5, 0.8, NEON[gi], "roof_strip")
+            strip.reparentTo(groups[gi])
+            strip.setPos(c.x, c.y, h)
+            strip.setH(heading)
+            if h > 60:
+                bc = make_box(1.2, 1.2, 1.2, (1, 0.1, 0.1, 1), "beacon")
+                bc.reparentTo(beacons)
+                bc.setPos(c.x, c.y, h + 3)
+            if self.high and h > 32 and rng.random() < 0.35:
+                self._sign(signs_root, rng, c, heading, side, w, d, h)
+        bld.flattenStrong()                                  # thousands of faces, only a few draw calls
+        for gi, g in enumerate(groups):
+            g.flattenStrong()
+            self.pulsers.append((g, gi * 2.1, 1.4 + 0.5 * gi, 0.55))
+        beacons.flattenStrong()
+        self.beacons = beacons
+        self.signs_root = signs_root
+
+    def _sign(self, signs_root, rng, c, heading, side, w, d, h):
+        """A neon word on the wall that faces the road."""
+        word = rng.choice(SIGN_WORDS)
+        tn = TextNode("sign")
+        tn.setText(word)
+        tn.setAlign(TextNode.ACenter)
+        tn.setTextColor(*rng.choice(NEON))
+        pivot = signs_root.attachNewNode("pivot")
+        pivot.setPos(c.x, c.y, 0)
+        pivot.setH(heading)
+        np = pivot.attachNewNode(tn.generate())
+        scale = min(5.5, 0.8 * d / (len(word) * 0.62))
+        np.setScale(scale)
+        np.setPos(side * (w / 2 + 0.3), 0, h * rng.uniform(0.35, 0.75))
+        np.setH(90 * side)                                   # text faces the road
+        self.signs.append((np, rng.uniform(0, 6.28), rng.uniform(1.2, 3.0)))
+
+    # ------------------------------------------------------------------ street lamps
+    def _lamps(self):
+        track, W = self.track, self.track.width
+        post_root = self.root.attachNewNode("lamps")
+        post_root.setLightOff()
+        pool_verts, pool_tris = [], []
+        n = len(track.points)
+        for i in range(0, n, 7):
+            for side, col in ((1, config.COLORS["cyan"]), (-1, config.COLORS["magenta"])):
+                p = track.points[i] + track.lefts[i] * (side * (W / 2 + 3.0))
+                heading = heading_from_vec(track.tangents[i])
+                pole = make_box(0.5, 0.5, 9.0, (0.05, 0.05, 0.12, 1), "pole")
+                pole.reparentTo(post_root)
+                pole.setPos(p.x, p.y, 4.5)
+                head = make_box(0.8, 1.8, 0.5, col, "lamp_head")
+                head.reparentTo(post_root)
+                head.setPos(p.x, p.y, 9.2)
+                head.setH(heading)
+                # soft pool of light on the road beside the lamp (all pools are merged into one mesh)
+                cx = track.points[i] + track.lefts[i] * (side * (W / 2 - 4.0))
+                base = len(pool_verts)
+                pool_verts.append(((cx.x, cx.y, 0.09), (0, 0, 1), (col[0], col[1], col[2], 0.28)))
+                for k in range(16):
+                    a = 2 * math.pi * k / 16
+                    pool_verts.append(((cx.x + 11 * math.cos(a), cx.y + 11 * math.sin(a), 0.09),
+                                       (0, 0, 1), (col[0], col[1], col[2], 0.0)))
+                for k in range(16):
+                    pool_tris.append((base, base + 1 + k, base + 1 + (k + 1) % 16))
+        post_root.flattenStrong()
+        pools = build_mesh("lamp_pools", pool_verts, pool_tris)
+        pools.reparentTo(self.root)
+        pools.setLightOff()
+        pools.setFogOff()
+        pools.setDepthWrite(False)
+        pools.setBin("fixed", 20)
+        _additive(pools)
+
+    # ------------------------------------------------------------------ animation
+    def update(self, dt):
+        self.t += dt
+        t = self.t
+        for node, phase, speed, low in self.pulsers:          # roof strips breathe
+            k = low + (1.0 - low) * (0.5 + 0.5 * math.sin(t * speed + phase))
+            node.setColorScale(k, k, k, 1)
+        for node, phase, speed in self.signs:                 # signs pulse, and now and then flicker
+            k = 0.65 + 0.35 * math.sin(t * speed + phase)
+            if int(t * 9 + phase * 7) % 29 == 0:
+                k *= 0.25
+            node.setColorScale(k, k, k, 1)
+        if self.beacons is not None:                          # aircraft lights blink
+            on = 1.0 if math.sin(t * 3.2) > 0.2 else 0.12
+            self.beacons.setColorScale(on, on, on, 1)
