@@ -1,10 +1,10 @@
 """Track: smooth closed circuit, road, neon walls, Bullet wall colliders, start grid (Task 4)."""
 import bisect
 import math
-from panda3d.core import Point3, Vec3
+from panda3d.core import ColorBlendAttrib, Point3, Vec3
 from panda3d.bullet import BulletBoxShape, BulletRigidBodyNode
 import config
-from shapes import _build as build_mesh
+from shapes import build_mesh
 
 # Hand-placed control points (x, y). The car starts at the origin heading north (+Y).
 # The first point is the start/finish line. The track is a smooth spline through these points, so you can reshape it freely.
@@ -39,6 +39,8 @@ class Track:
         self._make_road()
         self._make_walls()
         self._make_finish_line()
+        if config.QUALITY_HIGH:
+            self._make_glow()
 
     # ------------------------------------------------------------------ centreline
     def _make_centreline(self, control_points):
@@ -238,3 +240,33 @@ class Track:
         line = build_mesh("finish_line", verts, tris)
         line.reparentTo(self.root)
         line.setLightOff()
+
+    def _make_glow(self):
+        """Soft neon light: glows on the wall faces and along the road edges (adds light, no solid colour)."""
+        N, W, H = len(self.points), self.width, config.WALL_HEIGHT
+        verts, tris = [], []
+
+        def quad(pts):
+            base = len(verts)
+            for (x, y, z), col, a in pts:
+                verts.append(((x, y, z), (0, 0, 1), (col[0], col[1], col[2], a)))
+            tris.extend([(base, base + 1, base + 2), (base, base + 2, base + 3)])
+
+        for side, col in ((1, config.COLORS["cyan"]), (-1, config.COLORS["magenta"])):
+            for i in range(N):
+                j = (i + 1) % N
+                # wall face, nudged 6 cm towards the road so it does not flicker against the wall itself
+                wa, wb = self._edge(i, side * (W / 2 - 0.06)), self._edge(j, side * (W / 2 - 0.06))
+                quad([((wa.x, wa.y, H), col, 0.5), ((wb.x, wb.y, H), col, 0.5),
+                      ((wb.x, wb.y, H - 2.2), col, 0.0), ((wa.x, wa.y, H - 2.2), col, 0.0)])
+                ra, rb = self._edge(i, side * (W / 2 - 0.6)), self._edge(j, side * (W / 2 - 0.6))   # road edge
+                ia, ib = self._edge(i, side * (W / 2 - 4.2)), self._edge(j, side * (W / 2 - 4.2))
+                quad([((ra.x, ra.y, 0.07), col, 0.28), ((rb.x, rb.y, 0.07), col, 0.28),
+                      ((ib.x, ib.y, 0.07), col, 0.0), ((ia.x, ia.y, 0.07), col, 0.0)])
+        glow = build_mesh("track_glow", verts, tris)
+        glow.reparentTo(self.root)
+        glow.setLightOff()
+        glow.setDepthWrite(False)
+        glow.setBin("fixed", 10)
+        glow.setAttrib(ColorBlendAttrib.make(ColorBlendAttrib.MAdd, ColorBlendAttrib.OIncomingAlpha,
+                                             ColorBlendAttrib.OOne))
