@@ -149,7 +149,8 @@ class Car:
                 target_h = math.degrees(math.atan2(-t.x, t.y))
                 diff = (target_h - self.root.getH() + 180.0) % 360.0 - 180.0
                 self.root.setH(self.root.getH() + diff * min(1.0, config.WALL_SLIDE_TURN * dt))
-        return {"impact": impact, "hard": hard, "with_car": with_car}
+        return {"impact": impact, "hard": hard, "with_car": with_car,
+                "point": Point3(hit_point), "normal": Vec3(n)}
 
     # ---------- state ----------
     def reset(self, pos=(0, 0, 0), heading=0.0):
