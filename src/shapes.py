@@ -69,3 +69,46 @@ def make_cylinder(radius, length, segments=20, color=(1, 1, 1, 1), name="cylinde
         for i in range(segments):
             tris.append((centre, centre + 1 + i, centre + 1 + (i + 1) % segments))
     return _build(name, verts, tris)
+
+
+def make_textured_box(sx, sy, sz, color=(1, 1, 1, 1), period=40.0, name="tbox"):
+    """Box with texture coordinates. The texture repeats every `period` world units, so big and
+    small boxes get the same window size. Used for the buildings."""
+    hx, hy, hz = sx / 2, sy / 2, sz / 2
+    # (normal, corners a,b,c,d = bottom-left, bottom-right, top-right, top-left, width, height)
+    faces = [
+        ((1, 0, 0), [(hx, -hy, -hz), (hx, hy, -hz), (hx, hy, hz), (hx, -hy, hz)], sy, sz),
+        ((-1, 0, 0), [(-hx, hy, -hz), (-hx, -hy, -hz), (-hx, -hy, hz), (-hx, hy, hz)], sy, sz),
+        ((0, 1, 0), [(hx, hy, -hz), (-hx, hy, -hz), (-hx, hy, hz), (hx, hy, hz)], sx, sz),
+        ((0, -1, 0), [(-hx, -hy, -hz), (hx, -hy, -hz), (hx, -hy, hz), (-hx, -hy, hz)], sx, sz),
+        ((0, 0, 1), [(-hx, -hy, hz), (hx, -hy, hz), (hx, hy, hz), (-hx, hy, hz)], sx, sy),
+        ((0, 0, -1), [(-hx, hy, -hz), (hx, hy, -hz), (hx, -hy, -hz), (-hx, -hy, -hz)], sx, sy),
+    ]
+    vdata = GeomVertexData(name, GeomVertexFormat.getV3n3c4t2(), Geom.UHStatic)
+    vdata.setNumRows(24)
+    vw = GeomVertexWriter(vdata, "vertex")
+    nw = GeomVertexWriter(vdata, "normal")
+    cw = GeomVertexWriter(vdata, "color")
+    tw = GeomVertexWriter(vdata, "texcoord")
+    prim = GeomTriangles(Geom.UHStatic)
+    for normal, corners, w, h in faces:
+        base = vw.getWriteRow()
+        uvs = ((0, 0), (w / period, 0), (w / period, h / period), (0, h / period))
+        for p, uv in zip(corners, uvs):
+            vw.addData3(*p)
+            nw.addData3(*normal)
+            cw.addData4(*color)
+            tw.addData2(*uv)
+        prim.addVertices(base, base + 1, base + 2)
+        prim.addVertices(base, base + 2, base + 3)
+    geom = Geom(vdata)
+    geom.addPrimitive(prim)
+    node = GeomNode(name)
+    node.addGeom(geom)
+    np = NodePath(node)
+    np.setTwoSided(True)
+    return np
+
+
+# public name for the generic mesh builder (used by the track, environment and effects)
+build_mesh = _build
