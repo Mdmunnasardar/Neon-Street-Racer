@@ -13,10 +13,10 @@ loadPrcFileData("", "framebuffer-multisample 1\nmultisamples 4\nsync-video 1")
 if os.environ.get("NSR_OFFSCREEN"):            # used by automatic tests
     loadPrcFileData("", "window-type offscreen\naudio-library-name null")
 
-from environment import build_environment      # noqa: E402  (after prc settings)
+from environment import Environment            # noqa: E402  (after prc settings)
 from player_car import PlayerCar               # noqa: E402
 from ai_car import AICar                       # noqa: E402
-from effects import NitroFlame                 # noqa: E402
+from effects import NitroFlame, CarGlow, SparkBurst, try_enable_bloom  # noqa: E402
 from camera_controller import ChaseCamera      # noqa: E402
 from track import Track                        # noqa: E402
 from race_manager import RaceManager, format_time  # noqa: E402
@@ -39,11 +39,15 @@ class Game(ShowBase):
         self.world = BulletWorld()               # Bullet is used for collision detection only
         self.world.setGravity(0, 0, 0)
         self.track = Track(self, self.world)
-        build_environment(self, avoid=self.track.is_near)
+        self.env = Environment(self, self.track)
         self.player = PlayerCar(self, self.render, body_color=config.COLORS["magenta"],
                                 glow_color=config.COLORS["cyan"], name="player")
         self.player.attach_collision(self.world)
         self.nitro_fx = NitroFlame(self, self.player)
+        self.sparks = SparkBurst(self)
+        self.car_glows = []
+        if config.QUALITY_HIGH:
+            self.car_glows.append(CarGlow(self, self.player, config.COLORS["cyan"], beam=0.5))
         self.start_pos, self.start_heading = self.track.grid_slot(0)
         self.player.reset(self.start_pos, self.start_heading)
         self.race = RaceManager(self, self.track)
@@ -54,6 +58,7 @@ class Game(ShowBase):
         self._build_ui()
         self.hud = HUD(self, racer_count=1 + len(self.ai_cars))
         self.hud.hide()
+        self.bloom = try_enable_bloom(self) if config.BLOOM_FILTER else None
         self.menu = Menu(self, {
             "start": lambda: self.change_state("COUNTDOWN"),
             "quit": self.userExit,
@@ -86,6 +91,8 @@ class Game(ShowBase):
                         lane=side * self.track.width * 0.2,
                         body_color=body, glow_color=glow, name=f"ai{i + 1}")
             car.attach_collision(self.world)
+            if config.QUALITY_HIGH:
+                self.car_glows.append(CarGlow(self, car, glow, beam=0.3))
             self.ai_cars.append(car)
             car.racer = self.race.add_racer(car, f"AI {i + 1}")
         self._place_cars_on_grid()
@@ -93,6 +100,7 @@ class Game(ShowBase):
     def _place_cars_on_grid(self):
         self.player.reset(self.start_pos, self.start_heading)
         self.nitro_fx.clear()
+        self.sparks.clear()
         self.cam_ctrl.set_boost(0.0)
         for i, car in enumerate(self.ai_cars):
             pos, heading = self.track.grid_slot(i + 1)
@@ -214,6 +222,7 @@ class Game(ShowBase):
             self.cam_ctrl.set_boost(config.CAM_NITRO_FOV if self.player.nitro_active else 0.0)
             self._update_ai(dt)
             hit = self.player.handle_collisions(dt)
+            self._spark(hit)
             if hit and hit["hard"]:
                 self.hud.crash("BUMP!" if hit["with_car"] else
                                f"CRASH!  -{int(config.COLLISION_SPEED_LOSS * 100)}% speed")
@@ -224,9 +233,12 @@ class Game(ShowBase):
             self.nitro_fx.update(dt, False)              # leftover flames fade out
             self.cam_ctrl.set_boost(0.0)
             self._update_ai(dt, stopping=True)
-            self.player.handle_collisions(dt)
+            self._spark(self.player.handle_collisions(dt))
             self.cam_ctrl.update(dt, ratio)
         # PAUSED: nothing moves
+        if self.state in ("RACING", "FINISHED"):
+            self.sparks.update(dt)
+        self.env.update(dt)                      # neon signs and roof strips keep pulsing
         self.menu.update(dt)
 
         if self.state in ("COUNTDOWN", "RACING", "PAUSED"):
@@ -242,7 +254,16 @@ class Game(ShowBase):
             # a car that has finished its laps (or the whole race is over) brakes to a stop
             ai.update(dt, [c for c in self._all_cars() if c is not ai],
                       stopping=stopping or ai.racer.finished)
-            ai.handle_collisions(dt)
+            self._spark(ai.handle_collisions(dt))
+
+    def _spark(self, info):
+        """Sparks where a car hit something (a few for scraping, a burst for a hard hit)."""
+        if not info:
+            return
+        count = 22 if info["hard"] else 2
+        if info["with_car"]:
+            count = max(2, count // 2)
+        self.sparks.emit(info["point"], info["normal"], count)
 
     def _handle_race_events(self, events):
         for ev in events:
