@@ -80,6 +80,8 @@ COLORS = {
     "yellow": (1.0, 0.9, 0.1, 1),
     "white": (1.0, 1.0, 1.0, 1),
 }
+FOG_COLOR = (0.10, 0.01, 0.16)
 FOG_DENSITY = 0.004
 DEBUG_STATE_LABEL = False     # True shows the current game state in the top-left corner
-QUALITY_HIGH = True           # set False on a low-end PC (disables heavy effects later)
+QUALITY_HIGH = True           # set False on a slow PC: fewer buildings, no stars/lamps/glow pools
+BLOOM_FILTER = False          # experimental screen-wide glow (needs a good GPU; may not work everywhere)
