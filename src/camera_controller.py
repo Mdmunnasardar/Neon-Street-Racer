@@ -42,7 +42,7 @@ class ChaseCamera:
         self.fov += (target_fov - self.fov) * k
         self.base.camLens.setFov(self.fov)
 
-    def orbit(self, angle_deg, radius=11.0, height=4.0):
+    def orbit(self, angle_deg, radius=17.0, height=5.5):
         """Slow orbit around the target (used behind the main menu)."""
         a = math.radians(angle_deg)
         p = self.target.getPos(self.base.render)
