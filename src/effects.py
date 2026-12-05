@@ -1,9 +1,9 @@
-"""Nitro particles, sparks, neon glow (Tasks 8, 11)."""
 """Visual effects: nitro flame trail + boost glow (Task 8). More effects come in Task 11."""
 import math
 import random
 from panda3d.core import ColorBlendAttrib, CardMaker, PNMImage, Point3, Texture, Vec3
 import config
+from shapes import build_mesh
 
 
 def _soft_dot_texture(size=64):
@@ -17,6 +17,26 @@ def _soft_dot_texture(size=64):
     tex = Texture("soft_dot")
     tex.load(img)
     return tex
+
+
+_SOFT_TEX = None
+
+
+def _get_soft_tex():
+    """One shared soft-dot texture for all glow sprites."""
+    global _SOFT_TEX
+    if _SOFT_TEX is None:
+        _SOFT_TEX = _soft_dot_texture()
+    return _SOFT_TEX
+
+
+def _additive(np):
+    """Make a node add its light to the picture (glow) and not hide things behind it."""
+    np.setLightOff()
+    np.setFogOff()
+    np.setDepthWrite(False)
+    np.setAttrib(ColorBlendAttrib.make(ColorBlendAttrib.MAdd, ColorBlendAttrib.OIncomingAlpha,
+                                       ColorBlendAttrib.OOne))
 
 
 def _lerp(a, b, t):
@@ -38,7 +58,7 @@ class NitroFlame:
         # additive blending = the flames add light, so they glow
         self.root.setAttrib(ColorBlendAttrib.make(ColorBlendAttrib.MAdd,
                                                   ColorBlendAttrib.OIncomingAlpha, ColorBlendAttrib.OOne))
-        tex = _soft_dot_texture()
+        tex = _get_soft_tex()
         cm = CardMaker("flame")
         cm.setFrame(-0.5, 0.5, -0.5, 0.5)
         self.free, self.live = [], []
@@ -115,3 +135,121 @@ class NitroFlame:
             self.car.body_np.setColorScale(1.0 + 0.4 * g, 1.0 + 0.7 * g, 1.0 + 1.1 * g, 1.0)
         else:
             self.car.body_np.clearColorScale()
+
+
+class CarGlow:
+    """Light the car throws on the road: coloured underglow pool, headlight beam, red tail-light halos."""
+
+    def __init__(self, base, car, glow_color, beam=0.5):
+        self.root = car.root.attachNewNode("car_glow")
+        _additive(self.root)
+        self.root.setBin("fixed", 30)
+
+        # underglow: soft oval of coloured light on the road under the car
+        verts, tris = [(((0, 0, 0.07)), (0, 0, 1), (glow_color[0], glow_color[1], glow_color[2], 0.45))], []
+        seg = 24
+        for k in range(seg):
+            a = 2 * math.pi * k / seg
+            verts.append(((3.4 * math.cos(a), 5.0 * math.sin(a), 0.07), (0, 0, 1),
+                          (glow_color[0], glow_color[1], glow_color[2], 0.0)))
+        for k in range(seg):
+            tris.append((0, 1 + k, 1 + (k + 1) % seg))
+        build_mesh("underglow", verts, tris).reparentTo(self.root)
+
+        # headlight beam: warm cone of light fading out ahead of the car
+        if beam > 0:
+            warm = (1.0, 0.95, 0.75)
+            bv = [((-0.8, 2.0, 0.09), (0, 0, 1), (*warm, beam)), ((0.8, 2.0, 0.09), (0, 0, 1), (*warm, beam)),
+                  ((5.5, 28.0, 0.09), (0, 0, 1), (*warm, 0.0)), ((-5.5, 28.0, 0.09), (0, 0, 1), (*warm, 0.0))]
+            build_mesh("beam", bv, [(0, 1, 2), (0, 2, 3)]).reparentTo(self.root)
+
+        # red halos around the tail lights (they ride on the body so they lean with it)
+        cm = CardMaker("halo")
+        cm.setFrame(-0.5, 0.5, -0.5, 0.5)
+        self.halos = car.body_np.attachNewNode("tail_halos")
+        _additive(self.halos)
+        self.halos.setBin("fixed", 31)
+        for sx in (-0.7, 0.7):
+            h = self.halos.attachNewNode(cm.generate())
+            h.setTexture(_get_soft_tex())
+            h.setPos(sx, -2.2, 0.85)
+            h.setScale(1.7)
+            h.setColorScale(1.0, 0.1, 0.1, 0.9)
+            h.setBillboardPointEye()
+
+
+class SparkBurst:
+    """Short-lived sparks that fly off when a car hits a wall or another car."""
+    POOL = 160
+
+    def __init__(self, base):
+        self.base = base
+        self.root = base.render.attachNewNode("sparks")
+        _additive(self.root)
+        self.root.setBin("fixed", 45)
+        cm = CardMaker("spark")
+        cm.setFrame(-0.5, 0.5, -0.5, 0.5)
+        tex = _get_soft_tex()
+        self.free, self.live = [], []
+        for _ in range(self.POOL):
+            np = self.root.attachNewNode(cm.generate())
+            np.setTexture(tex)
+            np.setBillboardPointEye()
+            np.hide()
+            self.free.append(np)
+
+    def clear(self):
+        for p in self.live:
+            p["np"].hide()
+            self.free.append(p["np"])
+        self.live = []
+
+    def emit(self, pos, normal, count):
+        """pos: where the hit was, normal: direction away from the wall, count: how many sparks."""
+        n = Vec3(normal)
+        tangent = Vec3(-n.y, n.x, 0)
+        for _ in range(count):
+            if not self.free:
+                return
+            np = self.free.pop()
+            vel = (n * random.uniform(3, 11) + tangent * random.uniform(-9, 9)
+                   + Vec3(0, 0, random.uniform(1.5, 8)))
+            start = Point3(pos.x, pos.y, max(0.3, min(pos.z, 1.5)))
+            np.setPos(start)
+            np.show()
+            self.live.append({"np": np, "pos": start, "vel": vel, "age": 0.0,
+                              "life": random.uniform(0.3, 0.65), "size": random.uniform(0.25, 0.5)})
+
+    def update(self, dt):
+        for p in self.live[:]:
+            p["age"] += dt
+            t = p["age"] / p["life"]
+            p["vel"].setZ(p["vel"].z - 22.0 * dt)             # gravity
+            p["pos"] += p["vel"] * dt
+            if t >= 1.0 or p["pos"].z < 0.05:
+                p["np"].hide()
+                self.free.append(p["np"])
+                self.live.remove(p)
+                continue
+            np = p["np"]
+            np.setPos(p["pos"])
+            np.setScale(p["size"] * (1.0 - 0.7 * t))
+            # white-yellow -> orange, fading out
+            np.setColorScale(1.0, _lerp(0.95, 0.35, t), _lerp(0.6, 0.1, t), 1.0 - t ** 2)
+
+
+def try_enable_bloom(base):
+    """Optional screen-wide glow using Panda3D's CommonFilters. Returns the filter object, or None
+    if it is not supported on this PC (the game then simply runs without it)."""
+    try:
+        from direct.filter.CommonFilters import CommonFilters
+        filters = CommonFilters(base.win, base.cam)
+        ok = filters.setBloom(blend=(0, 0, 0, 1), mintrigger=0.6, maxtrigger=1.0, desat=0.3,
+                              intensity=0.9, size="small")
+        if not ok:
+            print("Bloom filter not available on this graphics card - running without it.")
+            return None
+        return filters
+    except Exception as exc:                                    # any driver/shader problem
+        print(f"Bloom filter could not start ({exc}) - running without it.")
+        return None
