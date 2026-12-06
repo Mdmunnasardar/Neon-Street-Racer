@@ -1,19 +1,13 @@
-"""Track: smooth closed circuit, road, neon walls, Bullet wall colliders, start grid (Task 4)."""
+"""Track: smooth closed circuit built from data in tracks.py - road, neon walls, Bullet wall
+colliders, obstacles (cones and barriers), start grid (Tasks 4 and 12)."""
 import bisect
 import math
-from panda3d.core import ColorBlendAttrib, Point3, Vec3
+import random
+from panda3d.core import ColorBlendAttrib, Point3, Vec3, NodePath
 from panda3d.bullet import BulletBoxShape, BulletRigidBodyNode
 import config
-from shapes import build_mesh
-
-# Hand-placed control points (x, y). The car starts at the origin heading north (+Y).
-# The first point is the start/finish line. The track is a smooth spline through these points, so you can reshape it freely.
-CONTROL_POINTS = [
-    (0, 0), (0, 120), (10, 200), (60, 260), (140, 280), (220, 250),
-    (260, 190), (250, 120), (200, 80), (150, 60), (150, 10), (200, -30),
-    (260, -70), (280, -140), (250, -210), (180, -250), (100, -240), (50, -200),
-    (30, -150), (0, -100),
-]
+from shapes import build_mesh, make_box, make_cone, make_cylinder
+from tracks import TRACKS
 
 
 def heading_from_vec(v):
@@ -28,47 +22,87 @@ def _catmull(p0, p1, p2, p3, t):
             + (p1 * 3 - p0 - p2 * 3 + p3) * t3) * 0.5
 
 
+def sample_centreline(control_points, scale, step=None):
+    """Smooth closed curve through the control points, resampled at equal spacing.
+    Returns (list of Vec3 points, total length)."""
+    step = step or config.TRACK_STEP
+    pts = [Vec3(x * scale, y * scale, 0) for x, y in control_points]
+    n = len(pts)
+    dense = []
+    for i in range(n):
+        p0, p1, p2, p3 = pts[(i - 1) % n], pts[i], pts[(i + 1) % n], pts[(i + 2) % n]
+        for k in range(40):
+            dense.append(_catmull(p0, p1, p2, p3, k / 40.0))
+    dense.append(dense[0])
+    total = 0.0
+    cum = [0.0]
+    for a, b in zip(dense, dense[1:]):
+        total += (b - a).length()
+        cum.append(total)
+    count = max(8, int(round(total / step)))
+    out, j = [], 0
+    for i in range(count):
+        target = total * i / count
+        while cum[j + 1] < target:
+            j += 1
+        f = (target - cum[j]) / max(cum[j + 1] - cum[j], 1e-9)
+        out.append(dense[j] + (dense[j + 1] - dense[j]) * f)
+    return out, total
+
+
+def preview_points(definition, count=140):
+    """A few (x, y) points along a track, for the little map on the track-select screen."""
+    pts, _ = sample_centreline(definition["control_points"], definition.get("scale", config.TRACK_SCALE), 12.0)
+    stride = max(1, len(pts) // count)
+    return [(p.x, p.y) for p in pts[::stride]]
+
+
+class Obstacle:
+    """A traffic cone (knocked over when hit) or a solid barrier (acts like a wall)."""
+
+    def __init__(self, kind, root, pos, heading, avoid_lat, s=0.0, lateral=0.0):
+        self.kind = kind
+        self.s = s                        # distance along the lap
+        self.lateral = lateral            # sideways offset from the centre line (+ = left)
+        self.root = root                  # NodePath; AI cars read its position to steer around it
+        self.pos0, self.h0 = Vec3(pos), heading
+        self.avoid_lat = avoid_lat        # how far to the side an AI car keeps away
+        self.active = True                # False once a cone has been knocked over
+        self.flying = False
+        self.vel = Vec3(0, 0, 0)
+        self.spin = Vec3(0, 0, 0)
+
+    def reset(self):
+        self.active = True
+        self.flying = False
+        self.root.setPos(self.pos0)
+        self.root.setHpr(self.h0, 0, 0)
+
+
 class Track:
-    def __init__(self, base, world, control_points=CONTROL_POINTS, name="Neon Circuit"):
+    def __init__(self, base, world, definition=None):
+        definition = definition or TRACKS[0]
         self.base = base
         self.world = world
-        self.name = name
+        self.definition = definition
+        self.name = definition["name"]
+        self.theme = definition["theme"]
+        self.scale = definition.get("scale", config.TRACK_SCALE)
         self.width = config.TRACK_WIDTH
         self.root = base.render.attachNewNode("track")
-        self._make_centreline(control_points)
+        self.bullet_nodes = []
+        self.obstacles = []
+        self._make_centreline(definition["control_points"])
         self._make_road()
         self._make_walls()
         self._make_finish_line()
         if config.QUALITY_HIGH:
             self._make_glow()
+        self._make_obstacles(definition.get("obstacles", []))
 
     # ------------------------------------------------------------------ centreline
     def _make_centreline(self, control_points):
-        pts = [Vec3(x * config.TRACK_SCALE, y * config.TRACK_SCALE, 0) for x, y in control_points]
-        n = len(pts)
-        dense = []
-        for i in range(n):
-            p0, p1, p2, p3 = pts[(i - 1) % n], pts[i], pts[(i + 1) % n], pts[(i + 2) % n]
-            for k in range(40):
-                dense.append(_catmull(p0, p1, p2, p3, k / 40.0))
-        dense.append(dense[0])
-
-        # resample at an equal spacing so walls/waypoints are evenly distributed
-        total = 0.0
-        cum = [0.0]
-        for a, b in zip(dense, dense[1:]):
-            total += (b - a).length()
-            cum.append(total)
-        count = max(8, int(round(total / config.TRACK_STEP)))
-        self.points = []
-        j = 0
-        for i in range(count):
-            target = total * i / count
-            while cum[j + 1] < target:
-                j += 1
-            f = (target - cum[j]) / max(cum[j + 1] - cum[j], 1e-9)
-            self.points.append(dense[j] + (dense[j + 1] - dense[j]) * f)
-
+        self.points, _ = sample_centreline(control_points, self.scale)
         N = len(self.points)
         self.tangents, self.lefts = [], []
         for i in range(N):
@@ -166,7 +200,7 @@ class Track:
             quad(verts, tris, self._edge(i, o1) + Vec3(0, 0, z), self._edge(i, o2) + Vec3(0, 0, z),
                  self._edge(j, o2) + Vec3(0, 0, z), self._edge(j, o1) + Vec3(0, 0, z), color)
 
-        cyan, mag = config.COLORS["cyan"], config.COLORS["magenta"]
+        cyan, mag = self.theme["left"], self.theme["right"]
         for i in range(N):
             j = (i + 1) % N
             strip(road_v, road_t, i, j, W / 2, -W / 2, 0.02, road_c)
@@ -184,7 +218,7 @@ class Track:
         N, W, H, T = len(self.points), self.width, config.WALL_HEIGHT, config.WALL_THICKNESS
         wall_c = (0.06, 0.06, 0.13, 1)
         wv, wt, nv, nt = [], [], [], []
-        for side, neon in ((1, config.COLORS["cyan"]), (-1, config.COLORS["magenta"])):
+        for side, neon in ((1, self.theme["left"]), (-1, self.theme["right"])):
             for i in range(N):
                 j = (i + 1) % N
                 a = self._edge(i, side * W / 2)
@@ -214,6 +248,7 @@ class Track:
                 np.setPos(mid.x, mid.y, H / 2)
                 np.setH(heading_from_vec(seg))
                 self.world.attachRigidBody(node)
+                self.bullet_nodes.append(node)
         walls = build_mesh("walls", wv, wt)
         walls.reparentTo(self.root)
         tops = build_mesh("wall_tops", nv, nt)
@@ -252,7 +287,7 @@ class Track:
                 verts.append(((x, y, z), (0, 0, 1), (col[0], col[1], col[2], a)))
             tris.extend([(base, base + 1, base + 2), (base, base + 2, base + 3)])
 
-        for side, col in ((1, config.COLORS["cyan"]), (-1, config.COLORS["magenta"])):
+        for side, col in ((1, self.theme["left"]), (-1, self.theme["right"])):
             for i in range(N):
                 j = (i + 1) % N
                 # wall face, nudged 6 cm towards the road so it does not flicker against the wall itself
@@ -270,3 +305,102 @@ class Track:
         glow.setBin("fixed", 10)
         glow.setAttrib(ColorBlendAttrib.make(ColorBlendAttrib.MAdd, ColorBlendAttrib.OIncomingAlpha,
                                              ColorBlendAttrib.OOne))
+
+    # ------------------------------------------------------------------ obstacles
+    def _make_obstacles(self, entries):
+        for entry in entries:
+            frac, lateral, kind = entry[0], entry[1], entry[2]
+            s_dist = frac * self.length
+            pos, tan = self.point_at(s_dist)
+            left = Vec3(-tan.y, tan.x, 0)
+            p = pos + left * lateral
+            heading = heading_from_vec(tan)
+            if kind == "cone":
+                self._make_cone(p, heading, s_dist, lateral)
+            else:
+                self._make_barrier(p, heading, s_dist, lateral)
+
+    def _make_cone(self, p, heading, s_dist, lateral):
+        col = self.theme["cone"]
+        root = self.root.attachNewNode("cone")
+        root.setPos(p.x, p.y, 0)
+        root.setH(heading)
+        make_box(0.95, 0.95, 0.08, (0.05, 0.05, 0.1, 1), "cone_base").reparentTo(root)
+        body = make_cone(0.42, 1.3, 12, col, "cone_body")
+        body.reparentTo(root)
+        body.setZ(0.08)
+        ring = make_cylinder(0.3, 0.16, 12, (1, 1, 1, 1), "cone_stripe")
+        ring.reparentTo(root)
+        ring.setZ(0.62)
+        ring.setLightOff()
+        self.obstacles.append(Obstacle("cone", root, Vec3(p.x, p.y, 0), heading, 2.6, s_dist, lateral))
+
+    def _make_barrier(self, p, heading, s_dist, lateral):
+        root = self.root.attachNewNode("barrier")
+        root.setPos(p.x, p.y, 0)
+        root.setH(heading)                                   # local X runs across the road
+        for k in range(5):                                   # yellow / black warning stripes
+            col = (1.0, 0.85, 0.0, 1) if k % 2 == 0 else (0.05, 0.05, 0.08, 1)
+            seg = make_box(1.1, 0.7, 1.0, col, "stripe")
+            seg.reparentTo(root)
+            seg.setPos((k - 2) * 1.1, 0, 0.5)
+        top = make_box(5.6, 0.74, 0.12, self.theme["neon"][0], "barrier_light")
+        top.reparentTo(root)
+        top.setPos(0, 0, 1.06)
+        top.setLightOff()
+        node = BulletRigidBodyNode("barrier")                # solid like a wall (Bullet)
+        node.addShape(BulletBoxShape(Vec3(2.8, 0.4, 0.6)))
+        np = root.attachNewNode(node)
+        np.setZ(0.6)
+        self.world.attachRigidBody(node)
+        self.bullet_nodes.append(node)
+        self.obstacles.append(Obstacle("barrier", root, Vec3(p.x, p.y, 0), heading, 4.8, s_dist, lateral))
+
+    def active_obstacles(self):
+        """Obstacles the AI should steer around (knocked-over cones no longer count)."""
+        return [o for o in self.obstacles if o.active]
+
+    def reset_obstacles(self):
+        for o in self.obstacles:
+            o.reset()
+
+    def update_obstacles(self, dt, cars):
+        """Move cones that were knocked over, and knock over any cone a car is touching.
+        Returns a list of (car, cone) hits this frame."""
+        hits = []
+        render = self.base.render
+        for o in self.obstacles:
+            if o.kind != "cone":
+                continue
+            if o.flying:                                      # tumbling through the air
+                o.vel.setZ(o.vel.z - 22.0 * dt)
+                p = o.root.getPos() + o.vel * dt
+                o.root.setPos(p)
+                o.root.setHpr(o.root.getHpr() + o.spin * dt)
+                if p.z <= 0.3 and o.vel.z < 0:                # landed: lie on its side
+                    o.flying = False
+                    o.root.setPos(p.x, p.y, 0.3)
+                    o.root.setHpr(random.uniform(0, 360), 90, 0)
+                continue
+            if not o.active:
+                continue
+            for car in cars:
+                local = car.root.getRelativePoint(render, o.root.getPos())
+                if abs(local.x) < 1.5 and abs(local.y) < 2.6:          # inside the car's footprint
+                    o.active = False
+                    o.flying = True
+                    fwd = car.root.getQuat().getForward()
+                    o.vel = fwd * (abs(car.speed) * 0.8 + 4.0) + Vec3(random.uniform(-3, 3),
+                                                                      random.uniform(-3, 3), 7.0)
+                    o.spin = Vec3(random.uniform(-400, 400), random.uniform(-400, 400), random.uniform(-400, 400))
+                    hits.append((car, o))
+                    break
+        return hits
+
+    # ------------------------------------------------------------------ cleanup
+    def destroy(self):
+        for node in self.bullet_nodes:
+            self.world.removeRigidBody(node)
+        self.bullet_nodes = []
+        self.obstacles = []
+        self.root.removeNode()
