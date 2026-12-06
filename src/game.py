@@ -18,7 +18,8 @@ from player_car import PlayerCar               # noqa: E402
 from ai_car import AICar                       # noqa: E402
 from effects import NitroFlame, CarGlow, SparkBurst, try_enable_bloom  # noqa: E402
 from camera_controller import ChaseCamera      # noqa: E402
-from track import Track                        # noqa: E402
+from track import Track, preview_points, sample_centreline  # noqa: E402
+from tracks import TRACKS                      # noqa: E402
 from race_manager import RaceManager, format_time  # noqa: E402
 from hud import HUD, ordinal                   # noqa: E402
 from menu import Menu                          # noqa: E402
@@ -36,31 +37,29 @@ class Game(ShowBase):
         self.orbit_angle = 0.0
         self.hint_time = 0.0
 
-        self.world = BulletWorld()               # Bullet is used for collision detection only
-        self.world.setGravity(0, 0, 0)
-        self.track = Track(self, self.world)
-        self.env = Environment(self, self.track)
         self.player = PlayerCar(self, self.render, body_color=config.COLORS["magenta"],
                                 glow_color=config.COLORS["cyan"], name="player")
-        self.player.attach_collision(self.world)
         self.nitro_fx = NitroFlame(self, self.player)
         self.sparks = SparkBurst(self)
-        self.car_glows = []
+        self.player_glows = []
         if config.QUALITY_HIGH:
-            self.car_glows.append(CarGlow(self, self.player, config.COLORS["cyan"], beam=0.5))
-        self.start_pos, self.start_heading = self.track.grid_slot(0)
-        self.player.reset(self.start_pos, self.start_heading)
-        self.race = RaceManager(self, self.track)
-        self.race.add_racer(self.player, "You", is_player=True)
+            self.player_glows.append(CarGlow(self, self.player, config.COLORS["cyan"], beam=0.5))
         self.cam_ctrl = ChaseCamera(self, self.player.root)
-        self._build_ai_cars()
+
+        # everything that depends on the chosen track lives in "the world" and is rebuilt when you pick another
+        self.world = self.track = self.env = self.race = None
+        self.ai_cars, self.ai_glows = [], []
+        self.track_index = 0
+        self.track_infos = self._make_track_infos()
+        self._build_world(0)
 
         self._build_ui()
         self.hud = HUD(self, racer_count=1 + len(self.ai_cars))
         self.hud.hide()
         self.bloom = try_enable_bloom(self) if config.BLOOM_FILTER else None
         self.menu = Menu(self, {
-            "start": lambda: self.change_state("COUNTDOWN"),
+            "start": lambda: self.change_state("TRACK_SELECT"),
+            "select_track": self.select_track,
             "quit": self.userExit,
             "resume": lambda: self.change_state("RACING"),
             "restart": lambda: self.change_state("COUNTDOWN"),
@@ -71,6 +70,51 @@ class Game(ShowBase):
         self.accept("escape", self.on_escape)
         self.taskMgr.add(self.update, "update")
         self.change_state("MENU")
+
+    # ---------------- the world (track + scenery + race + AI) ----------------
+    @property
+    def car_glows(self):
+        return self.player_glows + self.ai_glows
+
+    def _make_track_infos(self):
+        """What the track-select screen needs to know about each track."""
+        infos = []
+        for t in TRACKS:
+            _, length = sample_centreline(t["control_points"], t.get("scale", config.TRACK_SCALE))
+            infos.append({"name": t["name"], "description": t["description"], "length": int(length),
+                          "obstacles": len(t.get("obstacles", [])), "difficulty": t["difficulty"],
+                          "points": preview_points(t), "color": t["theme"]["left"]})
+        return infos
+
+    def _build_world(self, index):
+        self.track_index = index
+        self.world = BulletWorld()               # Bullet is used for collision detection only
+        self.world.setGravity(0, 0, 0)
+        self.track = Track(self, self.world, TRACKS[index])
+        self.env = Environment(self, self.track)
+        self.player.attach_collision(self.world)
+        self.start_pos, self.start_heading = self.track.grid_slot(0)
+        self.player.reset(self.start_pos, self.start_heading)
+        self.race = RaceManager(self, self.track)
+        self.race.add_racer(self.player, "You", is_player=True)
+        self._build_ai_cars()
+
+    def _destroy_world(self):
+        for ai in self.ai_cars:
+            ai.destroy()                         # its glow lights are children, so they go too
+        self.ai_cars, self.ai_glows = [], []
+        self.race.destroy()
+        self.env.destroy()
+        self.track.destroy()
+        self.sparks.clear()
+        self.nitro_fx.clear()
+
+    def select_track(self, index):
+        """Called from the track-select screen: load the track if it is a different one, then race."""
+        if index != self.track_index:
+            self._destroy_world()
+            self._build_world(index)
+        self.change_state("COUNTDOWN")
 
     # ---------------- AI cars ----------------
     def _build_ai_cars(self):
@@ -92,7 +136,7 @@ class Game(ShowBase):
                         body_color=body, glow_color=glow, name=f"ai{i + 1}")
             car.attach_collision(self.world)
             if config.QUALITY_HIGH:
-                self.car_glows.append(CarGlow(self, car, glow, beam=0.3))
+                self.ai_glows.append(CarGlow(self, car, glow, beam=0.3))
             self.ai_cars.append(car)
             car.racer = self.race.add_racer(car, f"AI {i + 1}")
         self._place_cars_on_grid()
@@ -102,6 +146,7 @@ class Game(ShowBase):
         self.nitro_fx.clear()
         self.sparks.clear()
         self.cam_ctrl.set_boost(0.0)
+        self.track.reset_obstacles()
         for i, car in enumerate(self.ai_cars):
             pos, heading = self.track.grid_slot(i + 1)
             car.reset(pos, heading)
@@ -140,6 +185,12 @@ class Game(ShowBase):
         self._place_cars_on_grid()
         self.menu.show_main()
 
+    def _enter_TRACK_SELECT(self):
+        self._clear_messages()
+        self.hud.hide()
+        self._place_cars_on_grid()
+        self.menu.show_track_select(self.track_infos, self.track_index)
+
     def _enter_COUNTDOWN(self):
         self._clear_messages()
         self.race.reset()
@@ -148,6 +199,7 @@ class Game(ShowBase):
         self.countdown_left = float(config.COUNTDOWN_SECONDS)
         self.hint_time = HINT_SECONDS + config.COUNTDOWN_SECONDS
         self.hud.show()
+        self.hud.message(self.track.name, 3.0)
 
     def _enter_RACING(self):
         if self.prev_state == "COUNTDOWN":
@@ -203,7 +255,7 @@ class Game(ShowBase):
         dt = min(globalClock.getDt(), 0.05)   # noqa: F821  (globalClock is a Panda3D builtin)
         ratio = abs(self.player.speed) / config.MAX_SPEED
 
-        if self.state == "MENU":
+        if self.state in ("MENU", "TRACK_SELECT"):
             self.orbit_angle += 12 * dt
             self.cam_ctrl.orbit(self.orbit_angle)
         elif self.state == "COUNTDOWN":
@@ -221,6 +273,7 @@ class Game(ShowBase):
             self.nitro_fx.update(dt, self.player.nitro_active)
             self.cam_ctrl.set_boost(config.CAM_NITRO_FOV if self.player.nitro_active else 0.0)
             self._update_ai(dt)
+            self._update_obstacles(dt)
             hit = self.player.handle_collisions(dt)
             self._spark(hit)
             if hit and hit["hard"]:
@@ -233,6 +286,7 @@ class Game(ShowBase):
             self.nitro_fx.update(dt, False)              # leftover flames fade out
             self.cam_ctrl.set_boost(0.0)
             self._update_ai(dt, stopping=True)
+            self._update_obstacles(dt)
             self._spark(self.player.handle_collisions(dt))
             self.cam_ctrl.update(dt, ratio)
         # PAUSED: nothing moves
@@ -252,9 +306,16 @@ class Game(ShowBase):
     def _update_ai(self, dt, stopping=False):
         for ai in self.ai_cars:
             # a car that has finished its laps (or the whole race is over) brakes to a stop
-            ai.update(dt, [c for c in self._all_cars() if c is not ai],
+            ai.update(dt, [c for c in self._all_cars() if c is not ai] + self.track.active_obstacles(),
                       stopping=stopping or ai.racer.finished)
             self._spark(ai.handle_collisions(dt))
+
+    def _update_obstacles(self, dt):
+        """Knock over cones that cars touch; every cone costs the car some speed."""
+        for car, _cone in self.track.update_obstacles(dt, self._all_cars()):
+            car.speed *= 1.0 - config.CONE_SPEED_LOSS
+            if car is self.player:
+                self.hud.crash(f"CONE!  -{int(config.CONE_SPEED_LOSS * 100)}% speed")
 
     def _spark(self, info):
         """Sparks where a car hit something (a few for scraping, a burst for a hard hit)."""
