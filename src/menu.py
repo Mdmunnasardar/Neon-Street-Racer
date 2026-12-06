@@ -1,4 +1,3 @@
-"""Main menu, track select, instructions, pause, results (Tasks 10, 12)."""
 """Neon menus: main menu, instructions, pause menu and results screen (Task 10).
 
 All screens are built once and just shown/hidden, so restarting never creates duplicates.
@@ -9,7 +8,7 @@ from direct.gui import DirectGuiGlobals as DGG
 from direct.gui.DirectGui import DirectButton, DirectFrame
 from direct.gui.OnscreenText import OnscreenText
 from direct.showbase.DirectObject import DirectObject
-from panda3d.core import TextNode, TransparencyAttrib
+from panda3d.core import LineSegs, TextNode, TransparencyAttrib
 import config
 
 CYAN = config.COLORS["cyan"]
@@ -26,18 +25,19 @@ class NeonButton:
     """A dark button with a glowing outline. `selected` buttons light up (mouse hover or keyboard)."""
     W, H, EDGE = 1.0, 0.125, 0.008
 
-    def __init__(self, parent, label, y, command, colour=CYAN, on_hover=None):
+    def __init__(self, parent, label, y, command, colour=CYAN, on_hover=None, x=0.0, width=None):
         self.colour = colour
         self.selected = False
+        self.W = width or self.W
         self.outline = DirectFrame(parent=parent, frameColor=colour,
                                    frameSize=(-self.W / 2 - self.EDGE, self.W / 2 + self.EDGE,
                                               -self.H / 2 - self.EDGE, self.H / 2 + self.EDGE),
-                                   pos=(0, 0, y))
+                                   pos=(x, 0, y))
         self.outline.setTransparency(TransparencyAttrib.MAlpha)
         self.button = DirectButton(parent=parent, text=label, text_scale=0.068, text_pos=(0, -0.024),
                                    text_fg=colour, text_shadow=(0, 0, 0, 1),
                                    frameSize=(-self.W / 2, self.W / 2, -self.H / 2, self.H / 2),
-                                   frameColor=DARK, relief=DGG.FLAT, pos=(0, 0, y),
+                                   frameColor=DARK, relief=DGG.FLAT, pos=(x, 0, y),
                                    command=command, pressEffect=0,
                                    rolloverSound=None, clickSound=None)
         self.button.setTransparency(TransparencyAttrib.MAlpha)
@@ -77,6 +77,7 @@ class Screen:
         self.widgets = []
         self.buttons = []
         self.selected = 0
+        self.on_change = None                # called with the new index whenever the highlight moves
         self.pulse = []                      # (text, base colour) pairs that glow
 
     # ---- building blocks
@@ -110,8 +111,8 @@ class Screen:
         self.pulse.append(glow)
         return main
 
-    def button(self, label, y, command, colour=CYAN):
-        b = NeonButton(self.root, label, y, command, colour, on_hover=self._hover)
+    def button(self, label, y, command, colour=CYAN, x=0.0, width=None):
+        b = NeonButton(self.root, label, y, command, colour, on_hover=self._hover, x=x, width=width)
         self.buttons.append(b)
         return b
 
@@ -125,6 +126,8 @@ class Screen:
         self.selected = index % len(self.buttons)
         for i, b in enumerate(self.buttons):
             b.set_selected(i == self.selected)
+        if self.on_change:
+            self.on_change(self.selected)
 
     def move(self, delta):
         self.select(self.selected + delta)
@@ -179,6 +182,7 @@ class Menu(DirectObject):
         self._build_instructions()
         self._build_pause()
         self._build_results()
+        self._build_tracks()
         # keyboard (a separate DirectObject so we never steal keys from the car)
         for key, delta in (("arrow_up", -1), ("w", -1), ("arrow_down", 1), ("s", 1)):
             self.accept(key, self._key_move, [delta])
@@ -224,6 +228,67 @@ class Menu(DirectObject):
         s.button("RESTART", -0.10, self.actions["restart"], MAGENTA)
         s.button("MAIN MENU", -0.30, self.actions["main_menu"], YELLOW)
 
+    def _build_tracks(self):
+        s = self._new("tracks")
+        s.dim(0.45)
+        s.panel((-1.2, 1.2, -0.88, 0.82), MAGENTA)
+        s.title("SELECT TRACK", 0.66, 0.11, MAGENTA)
+        self.track_infos = []
+        self.track_btns = []
+        self.preview_np = None
+        for i in range(3):                                  # names are filled in by show_track_select()
+            self.track_btns.append(s.button(f"TRACK {i + 1}", 0.38 - i * 0.2,
+                                            lambda i=i: self.actions["select_track"](i),
+                                            (CYAN, MAGENTA, YELLOW)[i], x=-0.72, width=0.92))
+        s.button("BACK", -0.62, self.actions["main_menu"], CYAN, x=-0.72, width=0.92)
+        s.text("UP / DOWN to choose,  ENTER to race", (-0.72, -0.28), 0.036, SOFT)
+        s.panel((0.02, 1.16, -0.52, 0.58), CYAN)
+        self.tr_name = s.text("", (0.59, 0.485), 0.07, YELLOW)
+        self.tr_desc = s.text("", (0.59, -0.275), 0.04, SOFT)
+        self.tr_desc.textNode.setWordwrap(26)                # keep long descriptions inside the panel
+        self.tr_stats = s.text("", (0.59, -0.395), 0.04, CYAN)
+        self.tr_stats2 = s.text("", (0.59, -0.465), 0.04, YELLOW)
+        s.on_change = self._preview_track
+
+    def _preview_track(self, index):
+        """Draw the highlighted track as a little map and show its details."""
+        if index >= len(self.track_infos):
+            return
+        info = self.track_infos[index]
+        screen = self.screens["tracks"]
+        if self.preview_np:
+            self.preview_np.removeNode()
+        pts = info["points"]
+        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+        cx, cy = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
+        k = min(0.96 / max(max(xs) - min(xs), 1), 0.64 / max(max(ys) - min(ys), 1))     # fit the box
+        ox, oy = 0.59, 0.10
+
+        def at(p):
+            return ((p[0] - cx) * k + ox, 0, (p[1] - cy) * k + oy)
+
+        self.preview_np = screen.root.attachNewNode("track_preview")
+        for thick, col in ((7, (0, 0, 0, 0.6)), (3.5, info["color"])):         # dark outline + coloured line
+            ls = LineSegs()
+            ls.setThickness(thick)
+            ls.setColor(*col)
+            ls.moveTo(*at(pts[0]))
+            for p in pts[1:]:
+                ls.drawTo(*at(p))
+            ls.drawTo(*at(pts[0]))
+            self.preview_np.attachNewNode(ls.create())
+        sx, _, sz = at(pts[0])                               # start / finish marker
+        ls = LineSegs()
+        ls.setThickness(8)
+        ls.setColor(*YELLOW)
+        ls.moveTo(sx - 0.022, 0, sz)
+        ls.drawTo(sx + 0.022, 0, sz)
+        self.preview_np.attachNewNode(ls.create())
+        self.tr_name.setText(info["name"])
+        self.tr_desc.setText(info["description"])
+        self.tr_stats.setText(f"LENGTH {info['length']} m      OBSTACLES {info['obstacles']}")
+        self.tr_stats2.setText(f"DIFFICULTY  {info['difficulty']}")
+
     def _build_results(self):
         s = self._new("results")
         s.dim(0.60)
@@ -256,6 +321,14 @@ class Menu(DirectObject):
 
     def show_pause(self):
         self.show("pause")
+
+    def show_track_select(self, infos, selected=0):
+        """infos: list of dicts: name, description, length, obstacles, difficulty, points [(x, y)], color"""
+        self.track_infos = infos
+        for btn, info in zip(self.track_btns, infos):
+            btn.button["text"] = info["name"]
+        self.show("tracks")
+        self.screens["tracks"].select(selected)
 
     def show_results(self, data):
         """data: title, won (bool), winner, position, total_time, best_lap, rows [(pos, name, time, is_player)]"""
