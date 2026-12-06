@@ -16,6 +16,8 @@ AI_SKILLS = [0.97, 0.93, 0.89, 0.85, 0.81]   # one value per AI car: 1.0 = faste
 AI_CORNER_GRIP = 32.0         # higher = AI takes corners faster (speed = sqrt(grip / curvature))
 AI_MIN_CORNER_SPEED = 20.0
 AI_LOOKAHEAD = 14.0           # base distance (units) the AI looks ahead along the track
+AI_PLAN_BASE = 25.0           # the AI plans its line around cones/barriers this far ahead (units)...
+AI_PLAN_TIME = 1.2            # ...plus this many seconds of driving at its current speed
 AI_AVOID_DISTANCE = 18.0      # AI starts steering around a car this far ahead
 AI_STUCK_SECONDS = 1.5        # AI is put back on the track after being stuck this long
 COUNTDOWN_SECONDS = 3
@@ -59,6 +61,7 @@ CAR_COLLIDER_SIZE = (1.9, 4.0, 1.0)   # width, length, height of the car's colli
 COLLISION_SPEED_LOSS = 0.30   # speed lost on a hard wall hit (0.30 = 30%)
 CAR_HIT_SPEED_LOSS = 0.15     # speed lost by the car that rams another car from behind
 HIT_MIN_IMPACT = 4.0          # impact speed needed to count as a hard hit
+CONE_SPEED_LOSS = 0.10        # speed lost for each traffic cone you knock over
 HIT_COOLDOWN = 0.25           # seconds between hard-hit penalties
 WALL_SCRAPE_DRAG = 0.6        # speed lost per second while scraping a wall
 WALL_SLIDE_TURN = 4.0         # how strongly the car turns to slide along a wall
