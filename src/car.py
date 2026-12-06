@@ -81,6 +81,8 @@ class Car:
     # ---------- collisions (Task 4) ----------
     def attach_collision(self, world):
         """Give the car a Bullet collision box. Walls and (later) other cars are tested against it."""
+        if self.collider is not None:                 # moving to a new world (new track): drop the old box
+            self.collider.removeNode()
         self.world = world
         node = BulletRigidBodyNode(self.root.getName() + "_collider")
         sx, sy, sz = config.CAR_COLLIDER_SIZE
