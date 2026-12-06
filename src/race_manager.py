@@ -68,6 +68,14 @@ class RaceManager:
         self.results = []         # final results, filled when the race ends
         self._build_arches()
 
+    def destroy(self):
+        """Remove the gate arches (used when the track is replaced)."""
+        for arch in self.arches:
+            arch.removeNode()
+        self.arches = []
+        self.racers = []
+        self.player = None
+
     # ------------------------------------------------------------ setup
     def add_racer(self, car, name, is_player=False):
         racer = Racer(car, name, is_player)
