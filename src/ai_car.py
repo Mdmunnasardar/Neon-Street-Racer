@@ -25,12 +25,35 @@ class AICar(Car):
         self.s = 0.0                          # distance along the track
         self.stuck_time = 0.0
         self.age = 0.0
+        self.lane_now = self.base_lane        # sideways offset the car is currently aiming for
 
     def reset(self, pos=(0, 0, 0), heading=0.0):
         super().reset(pos, heading)
         self._reset_ai()
 
+    def destroy(self):
+        self.root.removeNode()
+
     # ------------------------------------------------------------------
+    def _plan_lane(self, preferred, half, obstacles):
+        """Pick the sideways position closest to `preferred` that is clear of every obstacle
+        ahead (like a driver choosing a line through the cones). The faster the car, the further
+        ahead it looks, because changing lanes takes about a second."""
+        L = self.track.length
+        horizon = config.AI_PLAN_BASE + abs(self.speed) * config.AI_PLAN_TIME
+        near = [o for o in obstacles if 0 < (o.s - self.s) % L < horizon or (o.s - self.s) % L > L - 4.0]
+        if not near:
+            return preferred
+        best, best_cost = preferred, 1e9
+        steps = int(half * 2 / 0.5) + 1
+        for k in range(steps):
+            cand = -half + k * 0.5
+            if all(abs(cand - o.lateral) >= o.avoid_lat for o in near):
+                cost = abs(cand - preferred) + 0.4 * abs(cand - self.lane_now)   # prefer small, smooth moves
+                if cost < best_cost:
+                    best, best_cost = cand, cost
+        return best
+
     def update(self, dt, others=(), racing=True, stopping=False):
         """others: the other cars on the track (used to avoid crashing into them).
         stopping=True: the race is over, so brake to a halt while staying on the road."""
@@ -45,7 +68,11 @@ class AICar(Car):
 
         # --- where to aim: a point ahead on the track, slightly off the centre line
         half = track.width / 2 - 3.5
-        lane = _clamp(self.base_lane + math.sin(self.age * 0.4 + self.phase) * 1.5, -half, half)
+        wanted = _clamp(self.base_lane + math.sin(self.age * 0.4 + self.phase) * 1.5, -half, half)
+        wanted = self._plan_lane(wanted, half, [o for o in others if hasattr(o, "lateral")])
+        # slide to the planned lane quickly but smoothly (up to 12 units per second sideways)
+        self.lane_now += _clamp(wanted - self.lane_now, -12.0 * dt, 12.0 * dt)
+        lane = self.lane_now
         look = config.AI_LOOKAHEAD + abs(self.speed) * 0.45
         tpos, ttan = track.point_at(self.s + look)
         target = tpos + Vec3(-ttan.y, ttan.x, 0) * lane
@@ -61,12 +88,18 @@ class AICar(Car):
         for o in others:
             rel = o.root.getPos() - pos
             ahead = rel.dot(fwd)
+            planned = hasattr(o, "lateral")               # cones/barriers: lane planning already steers around them
+            if planned:
+                if 0 < ahead < 9 and abs(rel.dot(right)) < o.avoid_lat - 1.0:
+                    slow = min(slow, 0.75)                # still about to hit it: ease off
+                continue
             if 0 < ahead < config.AI_AVOID_DISTANCE:
                 lat = rel.dot(right)
-                if abs(lat) < 3.8:
+                clear = getattr(o, "avoid_lat", 3.8)      # cars: 3.8, cones: 2.6, barriers: 4.8
+                if abs(lat) < clear:
                     avoid += (1.0 if lat >= 0 else -1.0) * (1.0 - ahead / config.AI_AVOID_DISTANCE) * 0.9
-                    if ahead < 8 and abs(lat) < 2.8:
-                        slow = min(slow, 0.7)         # right behind someone: ease off
+                    if ahead < 8 and abs(lat) < clear - 1.0:
+                        slow = min(slow, 0.7)         # right behind someone / something: ease off
         steer = _clamp(steer + avoid, -1.0, 1.0)
 
         # --- how fast to go: slower when the road ahead bends
