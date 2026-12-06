@@ -110,5 +110,21 @@ def make_textured_box(sx, sy, sz, color=(1, 1, 1, 1), period=40.0, name="tbox"):
     return np
 
 
+def make_cone(radius, height, segments=12, color=(1, 1, 1, 1), name="cone"):
+    """Cone standing on the XY plane with its base at z = 0 (used for the traffic cones)."""
+    verts, tris = [], []
+    for i in range(segments):
+        a0 = 2 * math.pi * i / segments
+        a1 = 2 * math.pi * (i + 1) / segments
+        am = (a0 + a1) / 2
+        n = (math.cos(am) * 0.9, math.sin(am) * 0.9, 0.4)           # slanted side normal
+        base = len(verts)
+        verts.append(((math.cos(a0) * radius, math.sin(a0) * radius, 0), n, color))
+        verts.append(((math.cos(a1) * radius, math.sin(a1) * radius, 0), n, color))
+        verts.append(((0, 0, height), n, color))
+        tris.append((base, base + 1, base + 2))
+    return _build(name, verts, tris)
+
+
 # public name for the generic mesh builder (used by the track, environment and effects)
 build_mesh = _build
