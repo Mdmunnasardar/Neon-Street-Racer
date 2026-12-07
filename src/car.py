@@ -1,9 +1,10 @@
-"""Base Car class: 3D model built from primitives + kinematic arcade movement (Task 3)."""
+"""Base Car class: supercar model (see car_model.py) + kinematic arcade movement (Task 3)."""
 import math
+import random
 from panda3d.core import NodePath, Point3, TransformState, Vec3
 from panda3d.bullet import BulletBoxShape, BulletRigidBodyNode
 import config
-from shapes import make_box, make_cylinder
+from car_model import build_car_model
 
 
 def _clamp(v, lo, hi):
@@ -17,6 +18,10 @@ class Car:
         self.root = parent.attachNewNode(name)      # moves + turns (heading only)
         self.body_np = self.root.attachNewNode("tilt")  # leans / pitches visually
         self.wheels = []
+        self.flames = []
+        self.wheel_radius = config.WHEEL_RADIUS
+        self.glow_color = glow_color
+        self._flame_level = 0.0
         self.speed = 0.0
         self._prev_speed = 0.0
         self._steer_vis = 0.0
@@ -27,56 +32,12 @@ class Car:
 
     # ---------- model ----------
     def _build_model(self, body_color, glow_color):
-        b = self.body_np
-        dark = (0.04, 0.06, 0.14, 1)
-
-        body = make_box(2.0, 4.2, 0.7, body_color, "body")
-        body.reparentTo(b)
-        body.setPos(0, 0, 0.75)
-
-        nose = make_box(1.7, 1.0, 0.35, body_color, "nose")
-        nose.reparentTo(b)
-        nose.setPos(0, 1.9, 0.62)
-
-        cabin = make_box(1.6, 1.9, 0.6, dark, "cabin")
-        cabin.reparentTo(b)
-        cabin.setPos(0, -0.3, 1.38)
-
-        spoiler = make_box(1.9, 0.45, 0.08, dark, "spoiler")
-        spoiler.reparentTo(b)
-        spoiler.setPos(0, -1.95, 1.55)
-        for sx in (-0.6, 0.6):
-            post = make_box(0.08, 0.1, 0.45, dark, "post")
-            post.reparentTo(b)
-            post.setPos(sx, -1.95, 1.3)
-
-        glow = make_box(1.7, 3.8, 0.05, glow_color, "underglow")
-        glow.reparentTo(b)
-        glow.setPos(0, 0, 0.22)
-        glow.setLightOff()
-
-        for sx in (-0.7, 0.7):
-            hl = make_box(0.4, 0.08, 0.18, (1, 1, 0.8, 1), "headlight")
-            hl.reparentTo(b)
-            hl.setPos(sx, 2.12, 0.78)
-            hl.setLightOff()
-            tl = make_box(0.45, 0.08, 0.14, (1, 0.05, 0.05, 1), "taillight")
-            tl.reparentTo(b)
-            tl.setPos(sx, -2.12, 0.85)
-            tl.setLightOff()
-
-        # wheels: pivot spins (pitch), cylinder is turned so its axis lies along X
-        for sx, sy in ((-1.1, 1.4), (1.1, 1.4), (-1.1, -1.4), (1.1, -1.4)):
-            pivot = b.attachNewNode("wheel_pivot")
-            pivot.setPos(sx, sy, config.WHEEL_RADIUS)
-            tyre = make_cylinder(config.WHEEL_RADIUS, 0.4, 20, (0.03, 0.03, 0.05, 1), "tyre")
-            tyre.reparentTo(pivot)
-            tyre.setR(90)
-            rim = make_cylinder(config.WHEEL_RADIUS * 0.55, 0.42, 12, glow_color, "rim")
-            rim.reparentTo(pivot)
-            rim.setR(90)
-            rim.setLightOff()
-            self.wheels.append(pivot)
+        parts = build_car_model(self.body_np, body_color, glow_color, config.WHEEL_RADIUS)
+        self.wheels = parts["wheels"]
+        self.wheel_radius = parts["wheel_radius"]
+        self.flames = parts["flames"]
+        for f in self.flames:
+            f.hide()
 
     # ---------- collisions (Task 4) ----------
     def attach_collision(self, world):
@@ -160,7 +121,10 @@ class Car:
         self.root.setH(heading)
         self.speed = 0.0
         self._prev_speed = 0.0
+        self._flame_level = 0.0
         self.body_np.setHpr(0, 0, 0)
+        for f in self.flames:
+            f.hide()
 
     def get_speed_kmh(self):
         return abs(self.speed) * config.KMH_FACTOR
@@ -207,10 +171,11 @@ class Car:
         self.root.setPos(self.root.getPos() + fwd * (self.speed * dt))
 
         self._animate(dt, steer, ratio)
+        self._animate_flames(dt, throttle, speed_mult > 1.01)
 
     def _animate(self, dt, steer, ratio):
         # wheel spin: rolling forward = negative pitch about X
-        spin = math.degrees(self.speed / config.WHEEL_RADIUS) * dt
+        spin = math.degrees(self.speed / self.wheel_radius) * dt
         for w in self.wheels:
             w.setP(w.getP() - spin)
 
@@ -223,3 +188,25 @@ class Car:
         b = self.body_np
         b.setR(b.getR() + (target_roll - b.getR()) * k)
         b.setP(b.getP() + (target_pitch - b.getP()) * k)
+
+    def _animate_flames(self, dt, throttle, boosting):
+        """Exhaust flames: small flicker on throttle, long tinted jet while nitro is active."""
+        if boosting:
+            target = 1.7
+        elif throttle > 0 and self.speed > 1.0:
+            target = 0.35
+        else:
+            target = 0.0
+        self._flame_level += (target - self._flame_level) * min(1.0, 12.0 * dt)
+        lvl = self._flame_level
+        if lvl < 0.05:
+            for f in self.flames:
+                f.hide()
+            return
+        tint = self.glow_color if boosting else (1, 1, 1, 1)
+        for f in self.flames:
+            f.show()
+            flick = 1.0 + random.uniform(-0.12, 0.22)
+            width = 0.6 + 0.4 * min(lvl, 1.0)
+            f.setScale(width, lvl * flick, width)
+            f.setColorScale(tint[0] * 0.5 + 0.5, tint[1] * 0.5 + 0.5, tint[2] * 0.5 + 0.5, 1)
