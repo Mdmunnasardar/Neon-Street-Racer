@@ -23,6 +23,8 @@ from tracks import TRACKS                      # noqa: E402
 from race_manager import RaceManager, format_time  # noqa: E402
 from hud import HUD, ordinal                   # noqa: E402
 from menu import Menu                          # noqa: E402
+from audio import Audio                        # noqa: E402
+from save_data import SaveData                 # noqa: E402
 
 STATES = ["MENU", "TRACK_SELECT", "COUNTDOWN", "RACING", "PAUSED", "FINISHED"]
 HINT_SECONDS = 10.0                            # how long the controls hint stays on screen
@@ -50,8 +52,15 @@ class Game(ShowBase):
         self.world = self.track = self.env = self.race = None
         self.ai_cars, self.ai_glows = [], []
         self.track_index = 0
+        self.save = SaveData()                   # best times + settings (data/ folder)
+        self.difficulty = self.save.get_setting("difficulty", config.DEFAULT_DIFFICULTY)
+        if self.difficulty not in config.DIFFICULTIES:
+            self.difficulty = config.DEFAULT_DIFFICULTY
+        config.AI_DIFFICULTY = config.DIFFICULTIES[self.difficulty]
+        self.audio = Audio(self, muted=bool(self.save.get_setting("muted", False)))
         self.track_infos = self._make_track_infos()
         self._build_world(0)
+        self._last_count = None
 
         self._build_ui()
         self.hud = HUD(self, racer_count=1 + len(self.ai_cars))
@@ -64,7 +73,10 @@ class Game(ShowBase):
             "resume": lambda: self.change_state("RACING"),
             "restart": lambda: self.change_state("COUNTDOWN"),
             "main_menu": lambda: self.change_state("MENU"),
+            "cycle_difficulty": self.cycle_difficulty,
         })
+        self.menu.set_difficulty_label(self.difficulty)
+        self.accept("m", self.on_mute)
         self.accept("p", self.on_pause)
         self.accept("r", self.on_restart)
         self.accept("escape", self.on_escape)
@@ -83,8 +95,16 @@ class Game(ShowBase):
             _, length = sample_centreline(t["control_points"], t.get("scale", config.TRACK_SCALE))
             infos.append({"name": t["name"], "description": t["description"], "length": int(length),
                           "obstacles": len(t.get("obstacles", [])), "difficulty": t["difficulty"],
-                          "points": preview_points(t), "color": t["theme"]["left"]})
+                          "points": preview_points(t), "color": t["theme"]["left"],
+                          "best_time": None, "best_lap": None})
+        self._load_records(infos)
         return infos
+
+    def _load_records(self, infos=None):
+        """Fill in each track's saved best time / best lap (for the track-select screen)."""
+        for info in infos or self.track_infos:
+            rec = self.save.get(info["name"], config.TOTAL_LAPS)
+            info["best_time"], info["best_lap"] = rec["best_time"], rec["best_lap"]
 
     def _build_world(self, index):
         self.track_index = index
@@ -156,6 +176,9 @@ class Game(ShowBase):
 
     # ---------------- small helpers ----------------
     def _build_ui(self):
+        self.toast_time = 0.0
+        self.toast = OnscreenText(text="", pos=(0, 0.9), scale=0.06, fg=config.COLORS["yellow"],
+                                  shadow=(0, 0, 0, 1), mayChange=True)
         self.state_text = None
         if config.DEBUG_STATE_LABEL:
             self.state_text = OnscreenText(text="", parent=self.a2dBottomLeft, pos=(0.05, 0.12),
@@ -189,6 +212,7 @@ class Game(ShowBase):
         self._clear_messages()
         self.hud.hide()
         self._place_cars_on_grid()
+        self._load_records()
         self.menu.show_track_select(self.track_infos, self.track_index)
 
     def _enter_COUNTDOWN(self):
@@ -197,6 +221,7 @@ class Game(ShowBase):
         self._place_cars_on_grid()
         self.cam_ctrl.snap()
         self.countdown_left = float(config.COUNTDOWN_SECONDS)
+        self._last_count = None
         self.hint_time = HINT_SECONDS + config.COUNTDOWN_SECONDS
         self.hud.show()
         self.hud.message(self.track.name, 3.0)
@@ -205,6 +230,7 @@ class Game(ShowBase):
         if self.prev_state == "COUNTDOWN":
             self.hud.flash_go()
             self.race.start()
+            self.audio.play("go")
 
     def _enter_PAUSED(self):
         self.menu.show_pause()
@@ -214,6 +240,8 @@ class Game(ShowBase):
         self.hud.hide()
         self.race.finish_race()
         r = self.race.player
+        rec = self.save.submit(self.track.name, self.race.total_laps, r.finish_time, r.best_lap)
+        self.audio.play("finish")
         rows = []
         for res in self.race.results:
             when = format_time(res["time"]) if res["finished"] else f"DNF  (lap {res['laps_done'] + 1})"
@@ -226,7 +254,27 @@ class Game(ShowBase):
             "total_time": format_time(r.finish_time),
             "best_lap": format_time(r.best_lap),
             "rows": rows,
+            "record_time": rec["best_time"], "record_lap": rec["best_lap"],
+            "new_time": rec["new_time"], "new_lap": rec["new_lap"],
         })
+
+    # ---------------- difficulty, sound ----------------
+    def cycle_difficulty(self):
+        names = list(config.DIFFICULTIES)
+        self.difficulty = names[(names.index(self.difficulty) + 1) % len(names)]
+        config.AI_DIFFICULTY = config.DIFFICULTIES[self.difficulty]
+        self.save.set_setting("difficulty", self.difficulty)
+        self.menu.set_difficulty_label(self.difficulty)
+        self.show_toast(f"AI DIFFICULTY: {self.difficulty}")
+
+    def on_mute(self):
+        muted = self.audio.toggle_mute()
+        self.save.set_setting("muted", muted)
+        self.show_toast("SOUND OFF  (press M to turn it on)" if muted else "SOUND ON")
+
+    def show_toast(self, text, seconds=1.6):
+        self.toast.setText(text)
+        self.toast_time = seconds
 
     # ---------------- input handlers ----------------
     def on_enter(self):
@@ -260,7 +308,11 @@ class Game(ShowBase):
             self.cam_ctrl.orbit(self.orbit_angle)
         elif self.state == "COUNTDOWN":
             self.countdown_left -= dt
-            self.hud.set_countdown(max(1, math.ceil(self.countdown_left)))
+            count = max(1, math.ceil(self.countdown_left))
+            self.hud.set_countdown(count)
+            if count != self._last_count:
+                self._last_count = count
+                self.audio.play("beep")
             self.player.update(dt, locked=True)
             for ai in self.ai_cars:
                 ai.update(dt, racing=False)
@@ -275,7 +327,7 @@ class Game(ShowBase):
             self._update_ai(dt)
             self._update_obstacles(dt)
             hit = self.player.handle_collisions(dt)
-            self._spark(hit)
+            self._spark(hit, self.player)
             if hit and hit["hard"]:
                 self.hud.crash("BUMP!" if hit["with_car"] else
                                f"CRASH!  -{int(config.COLLISION_SPEED_LOSS * 100)}% speed")
@@ -287,13 +339,18 @@ class Game(ShowBase):
             self.cam_ctrl.set_boost(0.0)
             self._update_ai(dt, stopping=True)
             self._update_obstacles(dt)
-            self._spark(self.player.handle_collisions(dt))
+            self._spark(self.player.handle_collisions(dt), self.player)
             self.cam_ctrl.update(dt, ratio)
         # PAUSED: nothing moves
         if self.state in ("RACING", "FINISHED"):
             self.sparks.update(dt)
         self.env.update(dt)                      # neon signs and roof strips keep pulsing
         self.menu.update(dt)
+        self.audio.update(dt, self.state, ratio, self._throttle(), self.player.nitro_active)
+        if self.toast_time > 0:
+            self.toast_time -= dt
+            if self.toast_time <= 0:
+                self.toast.setText("")
 
         if self.state in ("COUNTDOWN", "RACING", "PAUSED"):
             if self.hint_time > 0:
@@ -303,33 +360,52 @@ class Game(ShowBase):
             self.hud.update(self._hud_data(), dt)
         return task.cont
 
+    def _throttle(self):
+        """How hard the player is pressing the accelerator (0..1), for the engine sound."""
+        return self.player.read_input()[0] if self.state == "RACING" else 0.0
+
     def _update_ai(self, dt, stopping=False):
         for ai in self.ai_cars:
             # a car that has finished its laps (or the whole race is over) brakes to a stop
             ai.update(dt, [c for c in self._all_cars() if c is not ai] + self.track.active_obstacles(),
                       stopping=stopping or ai.racer.finished)
-            self._spark(ai.handle_collisions(dt))
+            self._spark(ai.handle_collisions(dt), ai)
 
     def _update_obstacles(self, dt):
         """Knock over cones that cars touch; every cone costs the car some speed."""
         for car, _cone in self.track.update_obstacles(dt, self._all_cars()):
             car.speed *= 1.0 - config.CONE_SPEED_LOSS
+            dist = (car.root.getPos() - self.player.root.getPos()).length()
+            self.audio.play("cone", volume=max(0.0, 1.0 - dist / 90.0), cooldown=0.05)
             if car is self.player:
                 self.hud.crash(f"CONE!  -{int(config.CONE_SPEED_LOSS * 100)}% speed")
 
-    def _spark(self, info):
-        """Sparks where a car hit something (a few for scraping, a burst for a hard hit)."""
+    def _spark(self, info, car=None):
+        """Sparks where a car hit something (a few for scraping, a burst for a hard hit) and the
+        matching crash sound - quieter the further away the crash is from you."""
         if not info:
             return
         count = 22 if info["hard"] else 2
         if info["with_car"]:
             count = max(2, count // 2)
         self.sparks.emit(info["point"], info["normal"], count)
+        near = 1.0
+        if car is not None and car is not self.player:
+            near = max(0.0, 1.0 - (car.root.getPos() - self.player.root.getPos()).length() / 90.0)
+        if near <= 0:
+            return
+        if info["hard"]:
+            self.audio.play("crash", volume=min(1.0, 0.45 + info["impact"] / 45.0) * near,
+                            rate=0.95 if info["with_car"] else 1.0, cooldown=0.08)
+        else:                                                # scraping: soft, higher-pitched, not too often
+            self.audio.play("crash", volume=0.25 * near, rate=1.5, cooldown=0.18)
 
     def _handle_race_events(self, events):
         for ev in events:
             if ev[0] == "lap" and ev[1].is_player:
                 self.hud.message(f"LAP {len(ev[1].lap_times)} COMPLETE   {format_time(ev[2])}")
+                if len(ev[1].lap_times) < self.race.total_laps:      # the finish jingle covers the last lap
+                    self.audio.play("lap")
             elif ev[0] == "finish" and ev[1].is_player:
                 self.change_state("FINISHED")
 
