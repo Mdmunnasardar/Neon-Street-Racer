@@ -1,1 +1,12 @@
-{}
+{
+  "tracks": {
+    "CYBER DESERT": {
+      "races": {
+        "3": {
+          "best_time": 100.359
+        }
+      },
+      "best_lap": 31.64
+    }
+  }
+}
