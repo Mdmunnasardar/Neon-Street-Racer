@@ -1,4 +1,10 @@
 """All tunable constants live here. Change numbers here to change the game feel."""
+import os
+
+# ---------------- Folders (relative to the project, so the game works from any start folder) ----------------
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SOUND_DIR = os.path.join(ROOT_DIR, "assets", "sounds")
+DATA_DIR = os.path.join(ROOT_DIR, "data")
 
 # ---------------- Window ----------------
 WINDOW_SIZE = (1280, 720)
@@ -8,7 +14,9 @@ TITLE = "Neon Street Racer"
 TOTAL_LAPS = 3
 CHECKPOINT_COUNT = 8          # gates per lap: 1 start/finish line + 7 checkpoints
 AI_CAR_COUNT = 3
-AI_DIFFICULTY = 1.0           # Easy 0.85, Normal 1.0, Hard 1.15
+AI_DIFFICULTY = 1.0           # set by the difficulty selector (see DIFFICULTIES)
+DIFFICULTIES = {"EASY": 0.85, "NORMAL": 1.0, "HARD": 1.12}   # how fast the AI cars drive (1.0 = normal)
+DEFAULT_DIFFICULTY = "NORMAL"
 
 # ---------------- AI opponents (Task 6) ----------------
 AI_SPEED_FRACTION = 0.85      # AI top speed as a fraction of MAX_SPEED (before skill/difficulty)
@@ -88,3 +96,13 @@ FOG_DENSITY = 0.004
 DEBUG_STATE_LABEL = False     # True shows the current game state in the top-left corner
 QUALITY_HIGH = True           # set False on a slow PC: fewer buildings, no stars/lamps/glow pools
 BLOOM_FILTER = False          # experimental screen-wide glow (needs a good GPU; may not work everywhere)
+
+# ---------------- Sound (Task 13) ----------------
+SOUND_ON = True               # False = never load or play any sound
+MUSIC_VOLUME = 0.45           # menu music volume (it is turned down a little during a race)
+MUSIC_RACE_FACTOR = 0.6
+SFX_VOLUME = 0.8              # crash, beeps, chimes
+ENGINE_VOLUME = 0.35
+NITRO_VOLUME = 0.55
+ENGINE_RATE_MIN = 0.6         # engine pitch when idling...
+ENGINE_RATE_MAX = 1.9         # ...and at top speed (OpenAL works best between 0.5 and 2.0)
